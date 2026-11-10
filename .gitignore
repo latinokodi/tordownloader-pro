@@ -1,0 +1,21 @@
+# Build output
+/target
+/release
+*.pdb
+
+# Local databases (never commit user data)
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets / credentials — never commit
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+secrets.toml
+
+# Tooling scratch
+*.log
+/scratch
