@@ -30,6 +30,25 @@ vulnerabilidades (cadena `electron-builder` → `app-builder-lib` → `minimatch
 `tar`, `glob`) y un ciclo de `npm audit fix --force`. Aquí no hay ecosistema npm:
 las dependencias son crates de Rust, auditables con `cargo deny` / `cargo audit`.
 
+## Interfaz
+
+![Transferencias](docs/design/screen-transfers.png)
+
+Sistema de diseño propio implementado en Rust (sin CSS ni webview): barra lateral
+de navegación con iconos pintados, panel de resumen tipo instrumento, tarjetas de
+transferencia con progreso y estados semánticos, tabla de resultados con columnas
+numéricas alineadas, y tipografía del sistema (Segoe UI + Cascadia Mono).
+
+| Buscar | Ajustes |
+|---|---|
+| ![Buscar](docs/design/screen-search.png) | ![Ajustes](docs/design/screen-settings.png) |
+
+Tokens, componentes, estados y el flujo de verificación visual están en
+[`docs/design/README.md`](docs/design/README.md); la especificación completa en
+[`docs/design/UI-SPEC.md`](docs/design/UI-SPEC.md).
+
+Atajos de teclado: `Ctrl+1` … `Ctrl+4` cambian de pestaña.
+
 ## Requisitos
 
 | Herramienta | Versión | Notas |
@@ -86,7 +105,7 @@ Datos de usuario: `%APPDATA%\tordownloader-pro\`
 ## Verificar
 
 ```powershell
-cargo test            # 91 tests: 82 unitarios + 9 de integración con servidor HTTP real
+cargo test            # 108 tests: 99 unitarios + 9 de integración con servidor HTTP real
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
@@ -100,6 +119,7 @@ monótono.
 
 ```
 ui (egui)  ->  app (orquestación)  ->  core
+              ui/theme + ui/widgets (sistema de diseño, sin CSS)
                                        ├─ layout      (Jellyfin, regexes del parser)
                                        ├─ downloader  (Range/resume/truncado/CDN)
                                        ├─ worker      (cola N ranuras, reintentos)
