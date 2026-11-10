@@ -36,13 +36,22 @@ echo ==========================================================
 echo.
 
 REM ---------------------------------------------------------------------------
-REM 1/4  Requisitos: cargo en PATH y el manifiesto del proyecto presente.
+REM 1/4  Requisitos: cargo en PATH (con reserva a la ruta de rustup) y el
+REM      manifiesto del proyecto presente.
 REM ---------------------------------------------------------------------------
 where cargo >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] No se encontro "cargo" en el PATH.
+    if exist "%USERPROFILE%\.cargo\bin\cargo.exe" (
+        set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+    ) else if exist "%CARGO_HOME%\bin\cargo.exe" (
+        set "PATH=%CARGO_HOME%\bin;%PATH%"
+    )
+)
+where cargo >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] No se encontro "cargo" en el PATH ni en %%USERPROFILE%%\.cargo\bin.
     echo         Instala Rust: https://rustup.rs  ^(toolchain MSVC x86_64^)
-    echo         y vuelve a ejecutar este archivo.
+    echo         o agrega %%USERPROFILE%%\.cargo\bin al PATH y vuelve a intentarlo.
     goto :fail
 )
 if not exist "Cargo.toml" (
@@ -108,7 +117,14 @@ if not exist "%EXE%" (
 )
 echo [4/4] Abriendo %EXE%
 echo.
-start "TorDownloader PRO" "%EXE%"
+REM `start "" exe` no es fiable cuando el .bat se lanza sin consola interactiva
+REM (stdio redirigido): el proceso puede no crearse. Start-Process sí funciona y
+REM ademas devuelve error si el binario no se puede ejecutar.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%EXE%'" 
+if errorlevel 1 (
+    echo [ERROR] No se pudo iniciar la aplicacion: %EXE%
+    goto :fail
+)
 echo La aplicacion se esta abriendo en su propia ventana.
 echo Datos de usuario: %%APPDATA%%\tordownloader-pro-rust
 echo.
