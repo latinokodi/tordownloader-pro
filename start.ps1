@@ -31,7 +31,11 @@ try {
     }
 
     if ($Proxy -or -not $env:HTTPS_PROXY) {
-        $proxyScript = Join-Path $env:TEMP 'cargo-ipv4-proxy.js'
+        # El script vive en el repo; si no, se usa la copia temporal.
+        $proxyScript = Join-Path $root 'tools\cargo-ipv4-proxy.js'
+        if (-not (Test-Path $proxyScript)) {
+            $proxyScript = Join-Path $env:TEMP 'cargo-ipv4-proxy.js'
+        }
         if (Test-Path $proxyScript) {
             $already = Get-NetTCPConnection -LocalPort 8877 -State Listen -ErrorAction SilentlyContinue
             if (-not $already) {
