@@ -4,6 +4,7 @@
 //! value so the contract tests can point them at a local fixture server instead
 //! of the real API (no network in tests).
 
+pub mod auth;
 pub mod realdebrid;
 pub mod torbox;
 

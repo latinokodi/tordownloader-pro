@@ -20,8 +20,8 @@ use tokio::sync::mpsc;
 
 use tordownloader_pro::app::{AddOutcome, AddRequest, AddTarget, AppService};
 use tordownloader_pro::db::{Provider, Settings, Transfer, TransferStatus};
-use tordownloader_pro::metasearch::SearchResult;
 use tordownloader_pro::secrets;
+use tordownloader_pro::sources::SearchResult;
 
 use widgets::{NavIcon, Tone};
 
@@ -48,7 +48,7 @@ impl Tab {
     fn subtitle(self) -> &'static str {
         match self {
             Tab::Transfers => "Cola de descargas y estado del debrid",
-            Tab::Search => "Metabúsqueda en Jackett o Prowlarr",
+            Tab::Search => "Búsqueda en Comet y Torrentio",
             Tab::Settings => "Biblioteca, credenciales y comportamiento",
             Tab::Log => "Actividad de esta sesión",
         }
@@ -98,7 +98,6 @@ struct SettingsForm {
     torbox_token: String,
     realdebrid_token: String,
     tmdb_key: String,
-    jackett_key: String,
 }
 
 /// Initial data handed to the UI (settings + tokens already read).
@@ -152,7 +151,6 @@ impl UiApp {
             torbox_token: find(secrets::KEY_TORBOX),
             realdebrid_token: find(secrets::KEY_REALDEBRID),
             tmdb_key: find(secrets::KEY_TMDB),
-            jackett_key: find(secrets::KEY_JACKETT),
         };
         let (tx, rx) = mpsc::unbounded_channel();
 
@@ -392,7 +390,7 @@ impl UiApp {
         if self.adding {
             return;
         }
-        let Some(target) = result.add_target() else {
+        let Some(target) = result.magnet.clone().or_else(|| result.link.clone()) else {
             self.toast = Some(Toast {
                 ok: false,
                 message: "El resultado no tiene magnet ni enlace .torrent.".to_string(),
@@ -462,7 +460,6 @@ impl UiApp {
             (secrets::KEY_TORBOX, self.form.torbox_token.clone()),
             (secrets::KEY_REALDEBRID, self.form.realdebrid_token.clone()),
             (secrets::KEY_TMDB, self.form.tmdb_key.clone()),
-            (secrets::KEY_JACKETT, self.form.jackett_key.clone()),
         ];
         self.spawn(ctx, async move {
             let mut result = service
@@ -970,9 +967,9 @@ impl UiApp {
 
         if self.search.results.is_empty() {
             let body = if self.search.status.is_empty() {
-                "Configura Jackett o Prowlarr en Ajustes y busca de nuevo."
+                "Vincula tu cuenta de debrid en Ajustes y busca de nuevo."
             } else {
-                "Prueba con menos palabras o revisa la URL de Jackett en Ajustes."
+                "Prueba con menos palabras o revisa la conexión en Ajustes."
             };
             let title = if self.search.query.trim().is_empty() {
                 "Busca un título para empezar".to_string()
@@ -1094,14 +1091,14 @@ impl UiApp {
             painter.text(
                 Pos2::new(size_right, center_y),
                 Align2::RIGHT_CENTER,
-                result.size_human(),
+                format_bytes(result.size_bytes.unwrap_or(0)),
                 theme::font_mono(),
                 theme::TEXT_SECONDARY,
             );
 
-            let seeds_color = if result.seeders <= 3 {
+            let seeds_color = if result.seeders.unwrap_or(0) <= 3 {
                 theme::DANGER
-            } else if result.seeders < 10 {
+            } else if result.seeders.unwrap_or(0) < 10 {
                 theme::WARNING
             } else {
                 theme::TEXT_SECONDARY
@@ -1109,7 +1106,7 @@ impl UiApp {
             painter.text(
                 Pos2::new(seeds_right, center_y),
                 Align2::RIGHT_CENTER,
-                result.seeders.to_string(),
+                result.seeders.unwrap_or(0).to_string(),
                 theme::font_mono(),
                 seeds_color,
             );
@@ -1250,22 +1247,16 @@ impl UiApp {
             widgets::section_title(
                 ui,
                 "Metadatos y búsqueda",
-                Some("Títulos en español y metabúsqueda"),
+                Some("Títulos en español y búsqueda en Comet + Torrentio"),
             );
             ui.add_space(theme::SPACE_16);
             labelled_secret(ui, "Clave de TMDB", &mut self.form.tmdb_key);
             ui.add_space(theme::SPACE_12);
-            labelled_input(
-                ui,
-                "URL de Jackett o Prowlarr",
-                &mut self.form.settings.jackett_url,
-                "http://127.0.0.1:9117",
-            );
-            ui.add_space(theme::SPACE_12);
-            labelled_secret(
-                ui,
-                "Clave de Jackett o Prowlarr",
-                &mut self.form.jackett_key,
+            ui.label(
+                egui::RichText::new(
+                    "Comet y Torrentio se consultan automáticamente; no requieren configuración.",
+                )
+                .color(theme::TEXT_MUTED),
             );
         });
 
@@ -1440,9 +1431,9 @@ fn preview_results() -> Vec<SearchResult> {
     fn row(title: &str, size: u64, seeders: u32, indexer: &str) -> SearchResult {
         SearchResult {
             title: title.to_string(),
-            size_bytes: size,
-            seeders,
-            peers: seeders / 3,
+            size_bytes: Some(size),
+            seeders: Some(seeders),
+            peers: Some(seeders / 3),
             indexer: indexer.to_string(),
             magnet: Some(format!("magnet:?xt=urn:btih:{}", "a".repeat(40))),
             link: None,

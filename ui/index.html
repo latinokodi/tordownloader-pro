@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TorDownloader PRO</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- ───────────────────────── Sidebar ───────────────────────── -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-row">
+          <div class="brand-mark">TB<span class="brand-dot" id="brand-dot"></span></div>
+          <span class="brand-name">TorDownloader</span>
+        </div>
+        <span class="brand-version" id="app-version">v…</span>
+      </div>
+
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-view="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          Buscar
+        </button>
+        <button class="nav-item" data-view="downloads">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10"/><path d="m8 11 4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          Transferencias
+          <span class="nav-badge hidden" id="nav-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="discover">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>
+          Discover
+        </button>
+        <button class="nav-item" data-view="logs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h9a2 2 0 0 1 2 2v14H8a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M10 8h6M10 12h6M10 16h4"/></svg>
+          Registros
+        </button>
+      </nav>
+
+      <div class="sidebar-status">
+        <div class="status-line">
+          <span class="dot" id="provider-dot"></span>
+          <span class="mono-label" id="provider-label">Sin token</span>
+        </div>
+        <button class="btn w-full btn-xs" id="btn-sync">Sincronizar</button>
+      </div>
+
+      <div class="sidebar-actions">
+        <span class="lang-chip">ES · EN</span>
+        <button class="btn w-full btn-accent" id="btn-settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 8.9 19a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.5 15a1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.5 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 8.9 4.5H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          Configuración
+        </button>
+      </div>
+    </aside>
+
+    <!-- ───────────────────────── Main ───────────────────────── -->
+    <main class="main">
+      <header class="header">
+        <div>
+          <h1 id="page-title">Panel de control</h1>
+          <p class="header-sub" id="page-subtitle">Sistema de adquisición táctico activo</p>
+        </div>
+        <div class="header-stats">
+          <div class="header-stat">
+            <div class="stat-value accent" id="stat-cloud">0</div>
+            <div>Nube activa</div>
+          </div>
+          <div class="header-stat">
+            <div class="stat-value success" id="stat-local">0</div>
+            <div>Local activo</div>
+          </div>
+        </div>
+      </header>
+
+      <form class="magnet-bar" id="magnet-bar" autocomplete="off">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="accent"><path d="M6 15V7a6 6 0 0 1 12 0v8"/><path d="M6 15h3v5H6z"/><path d="M15 15h3v5h-3z"/></svg>
+        <input class="input-field flex-1" id="magnet-input" placeholder="Pegar enlace magnet o URL .torrent… (magnet:?xt=… o https://…/*.torrent)" />
+        <button type="submit" class="btn btn-accent" id="btn-add-magnet">Agregar enlace</button>
+        <select class="select-field" id="service-select" aria-label="Servicio de debrid">
+          <option value="torbox">TorBox</option>
+          <option value="realdebrid">Real-Debrid</option>
+        </select>
+      </form>
+
+      <section class="content" id="content"></section>
+    </main>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Configuration modal -->
+  <div class="modal-overlay hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-panel">
+      <div class="modal-title" id="settings-title">Configuración</div>
+      <div class="modal-sub">Biblioteca · credenciales · comportamiento</div>
+
+      <form id="settings-form" autocomplete="off">
+        <div class="settings-section">
+          <span class="section-label">Biblioteca</span>
+          <div class="field-row"><label for="set-series">Carpeta de series</label>
+            <input class="input-field" id="set-series" placeholder="H:\Series" /></div>
+          <div class="field-row"><label for="set-movies">Carpeta de películas</label>
+            <input class="input-field" id="set-movies" placeholder="H:\Movies" /></div>
+          <div class="field-row"><label for="set-generic">Carpeta genérica</label>
+            <input class="input-field" id="set-generic" placeholder="H:\" /></div>
+        </div>
+
+        <div class="settings-section">
+          <span class="section-label">Debrid</span>
+          <div class="field-row"><label for="set-provider">Servicio</label>
+            <select class="select-field" id="set-provider">
+              <option value="torbox">TorBox</option>
+              <option value="realdebrid">Real-Debrid</option>
+            </select></div>
+
+          <!-- Token Auth (device flow): code + verification URL + polling -->
+          <div class="auth-box" id="auth-idle">
+            <button type="button" class="btn btn-accent w-full" id="btn-auth-start">Vincular cuenta</button>
+          </div>
+          <div class="auth-box hidden" id="auth-pending">
+            <p class="field-hint">Abre
+              <a href="#" id="auth-url" target="_blank" rel="noreferrer">la página de verificación</a>
+              e introduce este código:
+            </p>
+            <div id="auth-code" style="font-family: var(--font-mono, monospace); font-size: 26px; letter-spacing: 6px; text-align: center; padding: 12px 0; color: var(--accent);">—</div>
+            <p class="field-hint" id="auth-status">Esperando autorización…</p>
+            <button type="button" class="btn btn-xs" id="btn-auth-cancel">Cancelar</button>
+          </div>
+          <div class="auth-box hidden" id="auth-linked">
+            <div class="field-hint" id="auth-account" style="color: var(--success);">Vinculado</div>
+          </div>
+
+          <details id="auth-advanced">
+            <summary class="field-hint">Avanzado: introducir token manual</summary>
+            <div class="field-row"><label for="set-torbox">Token TorBox</label>
+              <input class="input-field" id="set-torbox" type="password" placeholder="sin configurar" /></div>
+            <div class="field-row"><label for="set-rd">Token Real-Debrid</label>
+              <input class="input-field" id="set-rd" type="password" placeholder="sin configurar" /></div>
+          </details>
+          <div class="field-hint">El token se guarda en el Administrador de credenciales de Windows, nunca en la base de datos ni en los registros.</div>
+        </div>
+
+        <div class="settings-section">
+          <span class="section-label">Metadatos y búsqueda</span>
+          <div class="field-row"><label for="set-tmdb">Clave TMDB</label>
+            <input class="input-field" id="set-tmdb" type="password" placeholder="sin configurar" /></div>
+          <div class="field-hint">Las fuentes de búsqueda se consultan automáticamente: Comet y Torrentio. No requieren configuración.</div>
+        </div>
+
+        <div class="settings-section">
+          <span class="section-label">Descargas</span>
+          <div class="field-row"><label for="set-slots">Descargas simultáneas</label>
+            <div class="range-row">
+              <input type="range" id="set-slots" min="1" max="8" step="1" value="3" />
+              <span class="range-value" id="set-slots-value">3</span>
+            </div>
+          </div>
+          <label class="toggle-row"><input type="checkbox" id="set-auto-remove" /> Borrar del debrid al completar</label>
+          <label class="toggle-row"><input type="checkbox" id="set-subs" /> Descargar subtítulos</label>
+          <div class="field-row"><label for="set-subs-lang">Idioma de subtítulos</label>
+            <input class="input-field" id="set-subs-lang" placeholder="es" /></div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn" id="btn-settings-close">Cancelar</button>
+          <button type="submit" class="btn btn-accent" id="btn-settings-save">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

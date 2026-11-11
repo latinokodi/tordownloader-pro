@@ -22,7 +22,6 @@ pub const KEY_REALDEBRID_REFRESH: &str = "realdebrid_refresh_token";
 pub const KEY_REALDEBRID_CLIENT_ID: &str = "realdebrid_client_id";
 pub const KEY_REALDEBRID_CLIENT_SECRET: &str = "realdebrid_client_secret";
 pub const KEY_TMDB: &str = "tmdb_api_key";
-pub const KEY_JACKETT: &str = "jackett_api_key";
 
 /// Every secret the app knows about.
 pub const ALL_KEYS: &[&str] = &[
@@ -32,7 +31,6 @@ pub const ALL_KEYS: &[&str] = &[
     KEY_REALDEBRID_CLIENT_ID,
     KEY_REALDEBRID_CLIENT_SECRET,
     KEY_TMDB,
-    KEY_JACKETT,
 ];
 
 /// Storage abstraction so tests never touch the OS credential store.

@@ -27,7 +27,6 @@ const SETTINGS_COLUMNS: &[(&str, &str)] = &[
     ),
     ("movies_folder", "movies_folder TEXT NOT NULL DEFAULT ''"),
     ("series_folder", "series_folder TEXT NOT NULL DEFAULT ''"),
-    ("jackett_url", "jackett_url TEXT NOT NULL DEFAULT ''"),
     (
         "auto_remove_completed",
         "auto_remove_completed INTEGER NOT NULL DEFAULT 0",
@@ -150,7 +149,7 @@ impl TransferStatus {
 }
 
 /// One tracked transfer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transfer {
     pub id: i64,
     pub provider: Provider,
@@ -210,7 +209,6 @@ pub struct Settings {
     pub destination_folder: String,
     pub movies_folder: String,
     pub series_folder: String,
-    pub jackett_url: String,
     pub auto_remove_completed: bool,
     /// 1..=8; default 3 (the original app's three-slot rule).
     pub max_concurrent_downloads: u32,
@@ -227,7 +225,6 @@ impl Default for Settings {
             destination_folder: String::new(),
             movies_folder: String::new(),
             series_folder: String::new(),
-            jackett_url: String::new(),
             auto_remove_completed: false,
             max_concurrent_downloads: 3,
             subtitles_enabled: true,
@@ -300,6 +297,10 @@ impl Db {
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
 
         if current < 1 {
+            // Legacy `settings.jackett_url` (Electron-era, and this build's first
+            // schema) is intentionally left in place when present: the app neither
+            // reads nor writes it any more, and dropping a column would be a
+            // destructive migration. New databases simply omit it.
             let tx = self.conn.transaction()?;
             tx.execute_batch(
                 r#"
@@ -308,7 +309,6 @@ impl Db {
                     destination_folder TEXT NOT NULL DEFAULT '',
                     movies_folder TEXT NOT NULL DEFAULT '',
                     series_folder TEXT NOT NULL DEFAULT '',
-                    jackett_url TEXT NOT NULL DEFAULT '',
                     auto_remove_completed INTEGER NOT NULL DEFAULT 0,
                     max_concurrent_downloads INTEGER NOT NULL DEFAULT 3,
                     subtitles_enabled INTEGER NOT NULL DEFAULT 1,
@@ -377,7 +377,7 @@ impl Db {
 
     pub fn load_settings(&self) -> Result<Settings> {
         let mut stmt = self.conn.prepare(
-            "SELECT destination_folder, movies_folder, series_folder, jackett_url,
+            "SELECT destination_folder, movies_folder, series_folder,
                     auto_remove_completed, max_concurrent_downloads, subtitles_enabled,
                     subtitle_languages, provider, theme_dark
              FROM settings WHERE id = 1",
@@ -388,13 +388,12 @@ impl Db {
                     destination_folder: row.get(0)?,
                     movies_folder: row.get(1)?,
                     series_folder: row.get(2)?,
-                    jackett_url: row.get(3)?,
-                    auto_remove_completed: row.get::<_, i64>(4)? != 0,
-                    max_concurrent_downloads: row.get::<_, i64>(5)?.clamp(1, 8) as u32,
-                    subtitles_enabled: row.get::<_, i64>(6)? != 0,
-                    subtitle_languages: row.get(7)?,
-                    provider: Provider::parse(&row.get::<_, String>(8)?),
-                    theme_dark: row.get::<_, i64>(9)? != 0,
+                    auto_remove_completed: row.get::<_, i64>(3)? != 0,
+                    max_concurrent_downloads: row.get::<_, i64>(4)?.clamp(1, 8) as u32,
+                    subtitles_enabled: row.get::<_, i64>(5)? != 0,
+                    subtitle_languages: row.get(6)?,
+                    provider: Provider::parse(&row.get::<_, String>(7)?),
+                    theme_dark: row.get::<_, i64>(8)? != 0,
                 })
             })
             .optional()?;
@@ -404,15 +403,14 @@ impl Db {
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings (
-                id, destination_folder, movies_folder, series_folder, jackett_url,
+                id, destination_folder, movies_folder, series_folder,
                 auto_remove_completed, max_concurrent_downloads, subtitles_enabled,
                 subtitle_languages, provider, theme_dark, updated_at
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now'))
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'))
              ON CONFLICT(id) DO UPDATE SET
                 destination_folder = excluded.destination_folder,
                 movies_folder = excluded.movies_folder,
                 series_folder = excluded.series_folder,
-                jackett_url = excluded.jackett_url,
                 auto_remove_completed = excluded.auto_remove_completed,
                 max_concurrent_downloads = excluded.max_concurrent_downloads,
                 subtitles_enabled = excluded.subtitles_enabled,
@@ -424,7 +422,6 @@ impl Db {
                 settings.destination_folder,
                 settings.movies_folder,
                 settings.series_folder,
-                settings.jackett_url,
                 i64::from(settings.auto_remove_completed),
                 settings.max_concurrent_downloads as i64,
                 i64::from(settings.subtitles_enabled),
@@ -784,6 +781,47 @@ mod tests {
             .upsert_transfer(&new_transfer("legacy", "Show.S01E01"))
             .unwrap();
         assert!(db.get_transfer(id).unwrap().is_some());
+    }
+
+    /// A database that still has the retired `settings.jackett_url` column must
+    /// open, read and write normally; the column is simply ignored and preserved.
+    #[test]
+    fn legacy_jackett_column_is_ignored_but_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy-jackett.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE settings (
+                    id INTEGER PRIMARY KEY,
+                    destination_folder VARCHAR DEFAULT '',
+                    jackett_url VARCHAR DEFAULT ''
+                );
+                INSERT INTO settings (id, destination_folder, jackett_url)
+                    VALUES (1, 'H:\', 'http://127.0.0.1:9117');
+                "#,
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).expect("legacy database must open");
+        let settings = db.load_settings().unwrap();
+        assert_eq!(settings.destination_folder, r"H:\");
+
+        let mut changed = settings;
+        changed.movies_folder = r"H:\Movies".into();
+        db.save_settings(&changed).unwrap();
+        assert_eq!(db.load_settings().unwrap(), changed);
+
+        // The retired column keeps its old value: nothing reads or overwrites it.
+        let conn = Connection::open(&path).unwrap();
+        let raw: String = conn
+            .query_row("SELECT jackett_url FROM settings WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw, "http://127.0.0.1:9117");
     }
 
     #[test]

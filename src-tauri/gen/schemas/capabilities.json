@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Permisos del frontend: solo la API base de Tauri (los comandos propios no requieren permisos).","local":true,"windows":["main"],"permissions":["core:default"]}}

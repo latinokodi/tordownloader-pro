@@ -9,16 +9,20 @@
 
 pub mod app;
 pub mod cache;
+pub mod comet;
 pub mod db;
 pub mod debrid;
 pub mod downloader;
+pub mod engines;
 pub mod error;
 pub mod http;
 pub mod layout;
-pub mod metasearch;
+pub mod paths;
 pub mod secrets;
+pub mod sources;
 pub mod subtitles;
 pub mod tmdb;
+pub mod torrentio;
 pub mod worker;
 
 /// Crate version, surfaced in the UI and in the User-Agent.

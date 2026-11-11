@@ -20,12 +20,14 @@ using System.Runtime.InteropServices;
 public class Win32Capture {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr hWnd, out int pid);
     [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [StructLayout(LayoutKind.Sequential)]
@@ -43,11 +45,16 @@ $SWP_SHOWWINDOW = 0x0040
 
 [Win32Capture]::SetProcessDPIAware() | Out-Null
 
-$proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-    Where-Object { $_.MainWindowHandle -ne 0 } |
-    Select-Object -First 1
+$proc = $null
+$deadline = (Get-Date).AddSeconds(25)
+while (-not $proc -and (Get-Date) -lt $deadline) {
+    $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+        Where-Object { $_.MainWindowHandle -ne 0 } |
+        Select-Object -First 1
+    if (-not $proc) { Start-Sleep -Milliseconds 400 }
+}
 if (-not $proc) {
-    Write-Error "No se encontro una ventana de '$ProcessName'. Abre la app primero (start.bat)."
+    Write-Error "No se encontro una ventana de '$ProcessName' (25s). Abre la app primero."
     exit 2
 }
 
@@ -55,12 +62,24 @@ $handle = $proc.MainWindowHandle
 Write-Verbose ("ventana: pid={0} handle={1} titulo='{2}'" -f $proc.Id, $handle, $proc.MainWindowTitle)
 
 # Foreground changes are refused for background processes (AppActivate reports
-# success and the focus is immediately stolen back), so the window is lifted to
-# topmost for the duration of the grab instead. That is focus-independent and is
-# what actually makes the captured pixels belong to this app.
+# success and focus is stolen back). SwitchToThisWindow is the API that actually
+# works here; the topmost lift stays as a second guard so the grab photographs
+# this window and not whatever was on top of the same rectangle.
 [Win32Capture]::ShowWindow($handle, 9) | Out-Null            # SW_RESTORE
-[Win32Capture]::SetWindowPos($handle, $HWND_TOPMOST, 0, 0, 0, 0, ($SWP_NOMOVE -bor $SWP_NOSIZE -bor $SWP_SHOWWINDOW)) | Out-Null
-Start-Sleep -Milliseconds 800
+$foregroundPid = 0
+for ($attempt = 1; $attempt -le 6; $attempt++) {
+    [Win32Capture]::SwitchToThisWindow($handle, $true)
+    [Win32Capture]::SetWindowPos($handle, $HWND_TOPMOST, 0, 0, 0, 0, ($SWP_NOMOVE -bor $SWP_NOSIZE -bor $SWP_SHOWWINDOW)) | Out-Null
+    [Win32Capture]::SetForegroundWindow($handle) | Out-Null
+    Start-Sleep -Milliseconds 350
+    $foreground = [Win32Capture]::GetForegroundWindow()
+    $foregroundPid = 0
+    [void][Win32Capture]::GetWindowThreadProcessId($foreground, [ref]$foregroundPid)
+    if ($foregroundPid -eq $proc.Id) { break }
+}
+if ($foregroundPid -ne $proc.Id) {
+    Write-Warning "No se pudo poner la ventana en primer plano; la captura puede mostrar otra app."
+}
 
 $rect = New-Object Win32Capture+RECT
 if (-not [Win32Capture]::GetWindowRect($handle, [ref]$rect)) {

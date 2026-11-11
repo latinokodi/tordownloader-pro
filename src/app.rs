@@ -20,8 +20,8 @@ use crate::downloader::Downloader;
 use crate::error::{AppError, Result};
 use crate::http::build_client;
 use crate::layout::{self, CanonicalMeta, MediaKind};
-use crate::metasearch::{Indexer, MetasearchClient, SearchResult};
 use crate::secrets::{self, SecretStore};
+use crate::sources::SearchResult;
 use crate::subtitles::SubtitleClient;
 use crate::tmdb::TmdbClient;
 use crate::worker::{self, DownloadJob, QueueConfig, QueueEvent, QueueHandle, RealEngine};
@@ -68,7 +68,6 @@ pub struct AppService {
     http: reqwest::Client,
     bases: BaseUrls,
     tmdb: TmdbClient,
-    metasearch: MetasearchClient,
     subtitles: SubtitleClient,
     queue: QueueHandle,
     season_cache: tokio::sync::Mutex<SessionCache<String, Vec<u32>>>,
@@ -96,7 +95,6 @@ impl AppService {
             bases.tmdb_api.clone(),
             secrets.get(secrets::KEY_TMDB)?,
         );
-        let metasearch = MetasearchClient::new(http.clone());
         let subtitles = SubtitleClient::production(http.clone());
 
         let engine = Arc::new(RealEngine {
@@ -118,7 +116,6 @@ impl AppService {
             http,
             bases,
             tmdb,
-            metasearch,
             subtitles,
             queue,
             season_cache: tokio::sync::Mutex::new(SessionCache::new(
@@ -632,24 +629,39 @@ impl AppService {
         Ok(())
     }
 
-    /// Metasearch against the configured Jackett/Prowlarr endpoint.
+    /// Search the two torrent sources (Comet + Torrentio) for a title.
     pub async fn search(&self, query: &str) -> Result<Vec<SearchResult>> {
-        let settings = self.settings().await;
-        if settings.jackett_url.trim().is_empty() {
-            return Err(AppError::Config(
-                "configura la URL de Jackett/Prowlarr en Ajustes para buscar".to_string(),
-            ));
-        }
+        self.search_sources(query, None, None, None).await
+    }
+
+    /// Search Comet + Torrentio. `kind` is `movie`/`series` (TMDB is asked when
+    /// it is `None`), and series searches may pin a season/episode.
+    pub async fn search_sources(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        season: Option<u32>,
+        episode: Option<u32>,
+    ) -> Result<Vec<SearchResult>> {
         let key = self
-            .secret(secrets::KEY_JACKETT)?
+            .secret(secrets::KEY_TMDB)?
             .filter(|k| !k.trim().is_empty())
             .ok_or_else(|| {
-                AppError::Config("falta la clave API de Jackett/Prowlarr en Ajustes".to_string())
+                AppError::Config("configura la clave de TMDB en Ajustes para buscar".to_string())
             })?;
-        let indexer = Indexer::Jackett {
-            base: settings.jackett_url.clone(),
-        };
-        self.metasearch.search(&indexer, &key, query).await
+        let media = kind
+            .map(layout::MediaKind::from_type_str)
+            .unwrap_or(layout::MediaKind::Series);
+        crate::sources::search_by_title(
+            self.http(),
+            &key,
+            &crate::debrid::BaseUrls::default().tmdb_api,
+            query,
+            media,
+            season,
+            episode,
+        )
+        .await
     }
 
     /// Which episodes of `season` are already on disk or already queued.
