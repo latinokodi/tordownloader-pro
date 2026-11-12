@@ -533,13 +533,8 @@ function setTmdbStatus(kind, text) {
 
 async function validateTmdbKey(overrideKey) {
   if (!$('tmdb-status')) return false;
-  const button = $('btn-validate-tmdb');
   const typed = (overrideKey ?? $('set-tmdb').value ?? '').trim();
   setTmdbStatus('pending', 'Validando clave…');
-  if (button) {
-    button.disabled = true;
-    button.textContent = 'Validando…';
-  }
   try {
     const result = await call('validate_tmdb_key', { key: typed.length ? typed : null });
     setTmdbStatus(result.ok ? 'ok' : 'bad', `${result.ok ? '✓' : '✗'} ${result.detail}`);
@@ -549,10 +544,7 @@ async function validateTmdbKey(overrideKey) {
     setTmdbStatus('bad', `✗ ${error.message}`);
     return false;
   } finally {
-    if (button) {
-      button.disabled = false;
-      button.textContent = 'Validar';
-    }
+    // No button to reset: the status line itself is the only feedback.
   }
 }
 
@@ -563,7 +555,7 @@ function scheduleTmdbValidation() {
     setTmdbStatus(
       '',
       state.settingsView?.tmdb_key_set
-        ? 'Hay una clave guardada · pulsa Validar para comprobarla'
+        ? 'Hay una clave guardada · pega una nueva para comprobarla'
         : '',
     );
     return;
@@ -780,9 +772,12 @@ function closeSettings() {
 $('btn-settings').addEventListener('click', openSettings);
 $('btn-settings-close').addEventListener('click', closeSettings);
 $('settings-form').addEventListener('submit', saveSettings);
-$('btn-validate-tmdb')?.addEventListener('click', () => validateTmdbKey(null));
+// No button: the key is validated as soon as it is pasted or typed.
 $('set-tmdb')?.addEventListener('input', scheduleTmdbValidation);
 $('set-tmdb')?.addEventListener('paste', () => setTimeout(scheduleTmdbValidation, 0));
+$('set-tmdb')?.addEventListener('blur', () => {
+  if ($('set-tmdb').value.trim()) validateTmdbKey(null);
+});
 $('btn-auth-start').addEventListener('click', authStart);
 $('btn-auth-cancel').addEventListener('click', () => {
   authStop();
