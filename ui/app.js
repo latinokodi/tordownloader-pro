@@ -166,8 +166,8 @@ function renderSearch(content) {
           <div class="result-main">
             <div class="result-title" title="${escapeHtml(result.title)}">${escapeHtml(result.title)}</div>
             <div class="result-meta">
-              <span class="success">Seeds ${result.seeders ?? 0}</span>
-              <span style="color:var(--text-main)">Peers ${result.peers ?? 0}</span>
+              <span class="success">Seeds ${result.seeders ?? '—'}</span>
+              <span style="color:var(--text-main)">Peers ${result.peers ?? '—'}</span>
               <span>${fmtSize(result.size_bytes)}</span>
               <span class="accent truncate">${escapeHtml(result.indexer ?? '')}</span>
             </div>
@@ -193,12 +193,7 @@ function renderSearch(content) {
   content.innerHTML = `
     <form class="search-form" id="search-form" autocomplete="off">
       <input class="input-field flex-1" id="search-input" placeholder="Buscar… (ej. la casa del dragón)" />
-      <select class="select-field" id="search-kind" aria-label="Tipo">
-        <option value="series">Serie</option>
-        <option value="movie">Película</option>
-      </select>
-      <input class="input-field" id="search-season" placeholder="T" style="width:64px" />
-      <input class="input-field" id="search-episode" placeholder="E" style="width:64px" />
+
       <button type="submit" class="btn btn-accent">Iniciar búsqueda</button>
       <select class="select-field" id="search-service" aria-label="Servicio">
         <option value="torbox">TorBox</option>
@@ -218,14 +213,12 @@ function renderSearch(content) {
     state.busy.search = true;
     log(`Búsqueda: «${query}»`);
     try {
-      const kind = $('search-kind').value;
-      const season = Number($('search-season').value) || null;
-      const episode = Number($('search-episode').value) || null;
+      // Same as the Electron build: a plain title search, no type/season asked.
       state.results = await call('search', {
         query,
-        kind,
-        season: kind === 'series' ? season : null,
-        episode: kind === 'series' ? episode : null,
+        kind: null,
+        season: null,
+        episode: null,
       });
       state.resultKinds = {};
       log(`Búsqueda completada: ${state.results.length} resultados`, 'success');
@@ -949,11 +942,11 @@ function previewTransfers() {
 
 function previewResults() {
   const rows = [
-    ['La casa del dragón T3E2 1080p Latino', 1395586048, 42, 12, 'wolfmax4k'],
-    ['House.of.the.Dragon.S03E02.1080p.WEB-DL.DDP5.1', 3221225472, 18, 4, 'cinecalidad'],
-    ['La casa del dragón T3E2 720p Castellano', 1073741824, 9, 2, 'grantorrent'],
-    ['House of the Dragon S03E02 2160p HDR', 8589934592, 3, 1, 'elitetorrent'],
-    ['La casa del dragón T3E2 1080p Dual', 2147483648, 1, 0, 'mejortorrent'],
+    ['La casa del dragón T3E2 1080p Latino', 1395586048, 42, 12, 'Torrentio'],
+    ['House.of.the.Dragon.S03E02.1080p.WEB-DL.DDP5.1', 3221225472, 18, 4, 'Torrentio'],
+    ['La casa del dragón T3E2 720p Castellano', 1073741824, 9, 2, 'Torrentio'],
+    ['House of the Dragon S03E02 2160p HDR', 8589934592, 3, 1, 'Cometa'],
+    ['La casa del dragón T3E2 1080p Dual', 2147483648, 1, 0, 'Cometa'],
   ];
   return rows.map(([title, size, seeders, peers, indexer]) => ({
     title,

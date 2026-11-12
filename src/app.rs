@@ -649,9 +649,7 @@ impl AppService {
             .ok_or_else(|| {
                 AppError::Config("configura la clave de TMDB en Ajustes para buscar".to_string())
             })?;
-        let media = kind
-            .map(layout::MediaKind::from_type_str)
-            .unwrap_or(layout::MediaKind::Series);
+        let media = kind.map(layout::MediaKind::from_type_str);
         crate::sources::search_by_title(
             self.http(),
             &key,

@@ -124,13 +124,27 @@ impl SourceSet {
     }
 }
 
-/// Resolve a free-text title through TMDB, then query both sources.
+/// Kinds tried for a free-text search, in order.
+///
+/// The Electron build searches by name and never asks the user for a type, so
+/// the same behaviour is kept: a title is resolved against TMDB as both a series
+/// and a movie, and whichever matches contributes results.
+pub fn search_kinds(kind: Option<MediaKind>) -> Vec<MediaKind> {
+    match kind {
+        Some(kind) => vec![kind],
+        None => vec![MediaKind::Series, MediaKind::Movie],
+    }
+}
+
+/// Resolve a free-text title through TMDB (series first, then movie) and query
+/// both sources for every match. No season/episode is required: without them the
+/// addons return the whole show.
 pub async fn search_by_title(
     http: &reqwest::Client,
     tmdb_key: &str,
     tmdb_api: &str,
     title: &str,
-    kind: MediaKind,
+    kind: Option<MediaKind>,
     season: Option<u32>,
     episode: Option<u32>,
 ) -> Result<Vec<SearchResult>> {
@@ -139,12 +153,23 @@ pub async fn search_by_title(
         tmdb_api.to_string(),
         Some(tmdb_key.to_string()),
     );
-    let imdb_id = tmdb.imdb_id(title, kind).await?.ok_or_else(|| {
-        crate::error::AppError::Validation(format!("no se encontró el id de IMDb para «{title}»"))
-    })?;
-    Ok(search_by_imdb(http, &imdb_id, kind, season, episode).await)
+    let mut collected: Vec<SearchResult> = Vec::new();
+    for candidate in search_kinds(kind) {
+        match tmdb.imdb_id(title, candidate).await {
+            Ok(Some(imdb_id)) => {
+                collected.extend(search_by_imdb(http, &imdb_id, candidate, season, episode).await);
+            }
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, ?candidate, "tmdb lookup failed"),
+        }
+    }
+    if collected.is_empty() {
+        return Err(crate::error::AppError::Validation(format!(
+            "no se encontró nada para «{title}» en Comet ni Torrentio"
+        )));
+    }
+    Ok(merge(collected))
 }
-
 /// Query both sources for an already-resolved IMDb id.
 pub async fn search_by_imdb(
     http: &reqwest::Client,
@@ -221,6 +246,16 @@ mod tests {
             hit("big", None, Some(5), Some(9_000_000_000)),
         ]);
         assert_eq!(merged[0].title, "big");
+    }
+
+    #[test]
+    fn a_title_search_tries_series_and_movie() {
+        assert_eq!(
+            search_kinds(None),
+            vec![MediaKind::Series, MediaKind::Movie],
+            "no type selector: both kinds are tried"
+        );
+        assert_eq!(search_kinds(Some(MediaKind::Movie)), vec![MediaKind::Movie]);
     }
 
     #[test]
