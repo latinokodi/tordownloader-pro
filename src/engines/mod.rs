@@ -113,22 +113,17 @@ impl EngineSearch {
             let id = engine.id();
             let timeout = self.per_engine_timeout;
             tasks.spawn(async move {
-                // Cloudflare challenges are solved through the WebView2 bridge
-                // installed by the desktop shell (see `src/cloudflare.rs`).
-                let body =
-                    match tokio::time::timeout(timeout, crate::cloudflare::fetch(&client, &url))
-                        .await
-                    {
-                        Ok(Ok(body)) => body,
-                        Ok(Err(error)) => {
-                            tracing::debug!(engine = id, %error, "engine request failed");
-                            String::new()
-                        }
-                        Err(_) => {
-                            tracing::debug!(engine = id, "engine request timed out");
-                            String::new()
-                        }
-                    };
+                // Cloudflare challenges are solved by the person in a visible
+                // WebView2 window; `timeout` bounds only the HTTP calls, not the
+                // human verification (the solver has its own 3-minute cap).
+                let body = match crate::cloudflare::fetch_with_timeout(&client, &url, timeout).await
+                {
+                    Ok(body) => body,
+                    Err(error) => {
+                        tracing::debug!(engine = id, %error, "engine request failed");
+                        String::new()
+                    }
+                };
                 if body.is_empty() {
                     return Vec::new();
                 }

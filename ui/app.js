@@ -27,6 +27,7 @@ const state = {
   comet: null,
   log: [],
   busy: { magnet: false, search: false, discover: false, save: false, sync: false },
+  cloudflare: { active: false, host: null, seenError: false, opening: false },
   preview: false,
 };
 
@@ -83,29 +84,105 @@ async function call(command, args = {}) {
   }
 }
 
-/** Cloudflare verification hint under the search form (see `src/cloudflare.rs`). */
-function showCloudflareBanner() {
+/** Cloudflare verification banner under the search form (see `src/cloudflare.rs`). */
+function ensureCloudflareBanner() {
+  let banner = $('cloudflare-banner');
+  if (banner) return banner;
   const form = $('search-form');
-  if (!form || $('cloudflare-banner')) return;
-  const banner = document.createElement('div');
+  if (!form) return null;
+  banner = document.createElement('div');
   banner.id = 'cloudflare-banner';
   banner.className = 'glass-panel result-row';
   banner.style.marginBottom = '16px';
-  const main = document.createElement('div');
-  main.className = 'result-main';
-  const meta = document.createElement('div');
-  meta.className = 'result-meta';
-  const label = document.createElement('span');
-  label.className = 'accent';
-  label.textContent = 'Cloudflare pidió verificación';
-  meta.append(label);
-  const detail = document.createElement('div');
-  detail.style.marginTop = '6px';
-  detail.textContent =
-    'Se abrió una ventana para resolverla. Vuelve a buscar cuando termine.';
-  main.append(meta, detail);
-  banner.append(main);
+  banner.innerHTML =
+    '<div class="result-main">' +
+    '<div class="result-meta"><span class="accent" id="cloudflare-banner-title">Cloudflare pidió verificación</span></div>' +
+    '<div id="cloudflare-banner-detail" style="margin-top:6px"></div>' +
+    '<div style="margin-top:10px">' +
+    '<button type="button" class="btn btn-xs btn-accent" id="cloudflare-banner-button">Resolver verificación</button>' +
+    '</div></div>';
   form.insertAdjacentElement('afterend', banner);
+  $('cloudflare-banner-button').addEventListener('click', openCloudflareVerification);
+  return banner;
+}
+
+function renderCloudflareBanner() {
+  // The banner lives in the search view, right under the search form.
+  if (state.view !== 'search') {
+    $('cloudflare-banner')?.remove();
+    return;
+  }
+  const wanted = state.cloudflare.active || state.cloudflare.seenError;
+  const banner = $('cloudflare-banner');
+  if (!wanted) {
+    if (banner) banner.remove();
+    return;
+  }
+  if (!ensureCloudflareBanner()) return;
+
+  const { active, host } = state.cloudflare;
+  $('cloudflare-banner-title').textContent = host
+    ? `Cloudflare pidió verificación · ${host}`
+    : 'Cloudflare pidió verificación';
+  $('cloudflare-banner-detail').textContent = active
+    ? 'Completa el desafío en la ventana y la búsqueda continúa sola.'
+    : 'La verificación no se completó. Abre la ventana y completa el desafío para continuar.';
+  const button = $('cloudflare-banner-button');
+  button.disabled = active || state.cloudflare.opening;
+  button.textContent = active
+    ? 'Verificación en curso…'
+    : state.cloudflare.opening
+      ? 'Abriendo…'
+      : 'Resolver verificación';
+}
+
+/** Poll the backend: is a verification window open? */
+async function refreshCloudflarePending() {
+  try {
+    const pending = await call('cloudflare_pending');
+    const nextHost = pending.host ?? null;
+    const nextActive = Boolean(pending.active);
+    const wasActive = state.cloudflare.active;
+    const previousHost = state.cloudflare.host;
+    state.cloudflare.active = nextActive;
+    state.cloudflare.host = nextHost;
+
+    // A window that closed without leaving a cookie was cancelled or timed out:
+    // keep the banner (with its reopen button) so the user can retry.
+    if (wasActive && !nextActive && previousHost) {
+      try {
+        const status = await call('cloudflare_status');
+        const solved = (status.cached_hosts ?? []).includes(previousHost);
+        if (!solved) {
+          state.cloudflare.seenError = true;
+          state.cloudflare.host = previousHost;
+        }
+      } catch {
+        // Status is best effort; the banner still follows `active`.
+      }
+    }
+    if (nextActive) state.cloudflare.seenError = false;
+    renderCloudflareBanner();
+  } catch {
+    // Older backend without the command: nothing to show.
+  }
+}
+
+/** Banner button: open the visible verification window without a new search. */
+async function openCloudflareVerification() {
+  if (state.cloudflare.opening || state.cloudflare.active) return;
+  state.cloudflare.opening = true;
+  renderCloudflareBanner();
+  try {
+    await call('cloudflare_open');
+    state.cloudflare.seenError = false;
+    await refreshCloudflarePending();
+  } catch (error) {
+    toast(`No se pudo abrir la verificación: ${error.message}`, 'error');
+  } finally {
+    state.cloudflare.opening = false;
+    renderCloudflareBanner();
+  }
 }
 
 const STATUS = {
@@ -175,6 +252,7 @@ function render() {
   else if (state.view === 'downloads') renderDownloads(content);
   else if (state.view === 'discover') renderDiscover(content);
   else renderLogs();
+  renderCloudflareBanner();
 }
 
 // ── BUSCAR ────────────────────────────────────────────────────────────────
@@ -233,8 +311,10 @@ function renderSearch(content) {
 
   $('search-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    const stale = $('cloudflare-banner');
-    if (stale) stale.remove();
+    // A new search supersedes any previous Cloudflare hint; a live
+    // verification window keeps its banner.
+    state.cloudflare.seenError = false;
+    renderCloudflareBanner();
     const query = $('search-input').value.trim();
     if (!query || state.busy.search) return;
     state.busy.search = true;
@@ -251,9 +331,13 @@ function renderSearch(content) {
     } catch (error) {
       const message = String(error?.message ?? error);
       toast(`No se pudo buscar: ${message}`, 'error');
-      // A Cloudflare challenge is solved in a separate WebView2 window; tell
-      // the user to search again once it closes.
-      if (/cloudflare/i.test(message)) showCloudflareBanner();
+      // Cloudflare is solved by the person in a visible window; offer to open it
+      // directly so the search can be retried without waiting for the next one.
+      if (/cloudflare/i.test(message)) {
+        state.cloudflare.seenError = true;
+        refreshCloudflarePending();
+        renderCloudflareBanner();
+      }
     } finally {
       state.busy.search = false;
     }
@@ -937,10 +1021,14 @@ async function boot() {
       state.tmdbResults = previewTmdb();
     }
     render();
+    refreshCloudflarePending();
     if (state.appInfo.open_settings) openSettings();
     setInterval(() => {
       if (!state.preview) refreshTransfers();
     }, 5000);
+    // Follow the user-driven Cloudflare window so the banner appears/disappears
+    // with it (see `src-tauri/src/cloudflare.rs`).
+    setInterval(refreshCloudflarePending, 2000);
   } catch (error) {
     toast(`No se pudo iniciar: ${error.message}`, 'error');
     render();

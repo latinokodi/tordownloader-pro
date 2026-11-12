@@ -190,10 +190,35 @@ pub(crate) fn clear_solver() {
 /// 2. GET; if the answer is not a challenge, return it;
 /// 3. otherwise solve through the installed solver, cache the cookie, retry once;
 /// 4. return the body or a typed [`AppError`].
+///
+/// The solver is user-driven (a visible window), so it is *not* bounded by the
+/// HTTP timeout. Use [`fetch_with_timeout`] from the scrapers to keep the
+/// network latency bounded while a human completes the challenge.
 pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<String> {
+    fetch_inner(client, url, None).await
+}
+
+/// Like [`fetch`], but each HTTP request is bounded by `request_timeout`.
+///
+/// The wait for the human verification is deliberately excluded: the solver
+/// owns its own deadline.
+pub async fn fetch_with_timeout(
+    client: &reqwest::Client,
+    url: &str,
+    request_timeout: Duration,
+) -> Result<String> {
+    fetch_inner(client, url, Some(request_timeout)).await
+}
+
+async fn fetch_inner(
+    client: &reqwest::Client,
+    url: &str,
+    request_timeout: Option<Duration>,
+) -> Result<String> {
     let host = host_from_url(url)?;
     let cached = cookies_for(&host);
-    let (status, headers, body) = browser_get(client, url, cached.as_deref()).await?;
+    let (status, headers, body) =
+        browser_get_timed(client, url, cached.as_deref(), request_timeout).await?;
 
     if !is_challenge(status.as_u16(), &headers, &body) {
         return finish(status, body);
@@ -214,7 +239,8 @@ pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<String> {
     }
     store(&host, solved, DEFAULT_COOKIE_TTL);
 
-    let (retry_status, retry_headers, retry_body) = browser_get(client, url, Some(solved)).await?;
+    let (retry_status, retry_headers, retry_body) =
+        browser_get_timed(client, url, Some(solved), request_timeout).await?;
     if is_challenge(retry_status.as_u16(), &retry_headers, &retry_body) {
         return Err(AppError::Validation(format!(
             "Cloudflare sigue bloqueando {host} después de la verificación"
@@ -252,6 +278,29 @@ async fn browser_get(
     let headers = response.headers().clone();
     let body = response.text().await.map_err(AppError::Http)?;
     Ok((status, headers, body))
+}
+
+/// [`browser_get`] with an optional per-request deadline.
+///
+/// Only the HTTP call is bounded; waiting for a human to complete a challenge is
+/// not (the solver owns that deadline).
+async fn browser_get_timed(
+    client: &reqwest::Client,
+    url: &str,
+    cookie: Option<&str>,
+    request_timeout: Option<Duration>,
+) -> Result<(reqwest::StatusCode, HeaderMap, String)> {
+    let Some(limit) = request_timeout else {
+        return browser_get(client, url, cookie).await;
+    };
+    tokio::time::timeout(limit, browser_get(client, url, cookie))
+        .await
+        .map_err(|_| {
+            AppError::Validation(format!(
+                "la petición a {url} superó el tiempo límite de {} s",
+                limit.as_secs()
+            ))
+        })?
 }
 
 #[cfg(test)]

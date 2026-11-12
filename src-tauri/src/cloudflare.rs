@@ -1,71 +1,66 @@
-//! WebView2-backed Cloudflare solver.
+//! WebView2-backed Cloudflare solver — **user-driven**.
 //!
 //! The core crate detects a challenge and asks the installed
-//! [`ChallengeSolver`] for the `cf_clearance` cookie. This module answers that
-//! call with a **hidden-but-real** Tauri window: WebView2 runs the challenge
-//! JavaScript, then we read the cookies from the same profile the app already
-//! uses and hand the `Cookie:` header back to the core.
+//! [`ChallengeSolver`] for the `cf_clearance` cookie. This module answers with a
+//! **visible, non-modal** Tauri window: the person completes the challenge
+//! (as in the Android app's bottom sheet), we poll the shared WebView2 cookie
+//! store, then close the window and hand the `Cookie:` header back to the core
+//! so the search continues on its own.
 //!
-//! One solve per host at a time; the window is always closed (RAII) — including
-//! when the caller's timeout cancels the future.
+//! UA binding: the window is created with `.user_agent(BROWSER_USER_AGENT)` so
+//! WebView2 solves the challenge with the *same* UA the HTTP client sends.
+//! Reading `navigator.userAgent` back from the challenged page is not viable
+//! here (no IPC on a remote origin), so the UA is pinned instead of captured.
+//!
+//! Only one verification window is open at a time (a human can only complete
+//! one). The window is always closed on every exit path — success, user close,
+//! timeout, or caller cancellation (RAII guards).
 
-use std::collections::HashSet;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tordownloader_pro::cloudflare::ChallengeSolver;
+use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tordownloader_pro::cloudflare::{BROWSER_USER_AGENT, ChallengeSolver};
 use tordownloader_pro::error::{AppError, Result};
 use tordownloader_pro::http::{Sleeper, TokioSleeper};
 
-/// How often the WebView cookie store is polled while the challenge runs.
+/// How often the WebView cookie store is polled while the person solves.
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
-/// A managed challenge normally settles in a couple of seconds; cap the wait.
-const SOLVE_TIMEOUT: Duration = Duration::from_secs(25);
-/// Window title shown when WebView2 refuses to render offscreen.
-const WINDOW_TITLE: &str = "Verificación";
+/// A human needs time: three minutes before the verification is abandoned.
+const SOLVE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+const WINDOW_TITLE: &str = "Verificación de Cloudflare — completa el desafío";
+const WINDOW_WIDTH: f64 = 520.0;
+const WINDOW_HEIGHT: f64 = 680.0;
 
 /// Solver installed in the core at startup by `main::setup`.
 pub struct WebViewSolver {
     app: AppHandle,
-    /// Hosts currently being solved (rate-limit: one window per host).
-    busy: Mutex<HashSet<String>>,
 }
 
 impl WebViewSolver {
     pub fn new(app: AppHandle) -> Self {
-        Self {
-            app,
-            busy: Mutex::new(HashSet::new()),
-        }
+        Self { app }
     }
 
-    /// Opens the verification window: hidden first, visible as fallback.
+    /// Visible, centred, non-modal window on the challenged page.
     fn open_window(&self, label: &str, url: tauri::Url) -> Result<WebviewWindow> {
-        let build = |visible: bool| {
-            WebviewWindowBuilder::new(&self.app, label, WebviewUrl::External(url.clone()))
-                .title(WINDOW_TITLE)
-                .inner_size(480.0, 640.0)
-                .visible(visible)
-                .build()
-        };
-        match build(false) {
-            Ok(window) => Ok(window),
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    "WebView2 rechazó la ventana oculta; se reintenta visible"
-                );
-                build(true).map_err(|error| {
-                    AppError::Validation(format!(
-                        "no se pudo abrir la ventana de verificación de Cloudflare: {error}"
-                    ))
-                })
-            }
-        }
+        WebviewWindowBuilder::new(&self.app, label, WebviewUrl::External(url))
+            .title(WINDOW_TITLE)
+            .inner_size(WINDOW_WIDTH, WINDOW_HEIGHT)
+            .center()
+            .visible(true)
+            // Same UA as `tordownloader_pro::cloudflare::fetch`, so the
+            // `cf_clearance` cookie stays valid for the HTTP client.
+            .user_agent(BROWSER_USER_AGENT)
+            .build()
+            .map_err(|error| {
+                AppError::Validation(format!(
+                    "no se pudo abrir la ventana de verificación de Cloudflare: {error}"
+                ))
+            })
     }
 
     async fn solve_inner(&self, url: &str) -> Result<String> {
@@ -82,34 +77,47 @@ impl WebViewSolver {
                 AppError::Validation("la URL de verificación no tiene host".to_string())
             })?;
 
-        let _busy = BusyGuard::acquire(&self.busy, host.clone())?;
-        let label = format!(
-            "cf-verificacion-{}",
-            NEXT_LABEL.fetch_add(1, Ordering::Relaxed)
-        );
-        let window = self.open_window(&label, parsed)?;
-        // Closes the window on every exit path, including future cancellation.
-        let _window = WindowGuard(Some(window.clone()));
+        let _pending = PendingGuard::claim(&host, url)?;
+        let window = self.open_window(&window_label(&host), parsed)?;
+
+        // `true` once the user closed the window (the success path closes it
+        // ourselves and returns before this matters).
+        let closed = Arc::new(AtomicBool::new(false));
+        {
+            let closed = Arc::clone(&closed);
+            window.on_window_event(move |event| {
+                if matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                ) {
+                    closed.store(true, Ordering::SeqCst);
+                }
+            });
+        }
+        let _window = WindowGuard {
+            window: Some(window.clone()),
+            closed: Arc::clone(&closed),
+        };
 
         let deadline = Instant::now() + SOLVE_TIMEOUT;
         loop {
+            // Cookies first: the person may complete the challenge and close the
+            // window in the same instant.
+            if let Ok(cookies) = window.cookies() {
+                if let Some(header) = cookie_header(&cookies, &host) {
+                    tracing::debug!(%host, "desafío de Cloudflare resuelto por el usuario");
+                    return Ok(header);
+                }
+            }
+            if closed.load(Ordering::SeqCst) {
+                return Err(AppError::Validation("verificación cancelada".to_string()));
+            }
             if Instant::now() >= deadline {
-                return Err(AppError::Validation(format!(
-                    "no se pudo resolver el desafío de Cloudflare en {host} (tiempo agotado)"
-                )));
+                return Err(AppError::Validation(
+                    "no se pudo resolver el desafío de Cloudflare (tiempo agotado)".to_string(),
+                ));
             }
             TokioSleeper.sleep(POLL_INTERVAL).await;
-            match window.cookies() {
-                Ok(cookies) => {
-                    if let Some(header) = cookie_header(&cookies, &host) {
-                        tracing::debug!(%host, "desafío de Cloudflare resuelto");
-                        return Ok(header);
-                    }
-                }
-                Err(error) => {
-                    tracing::debug!(%host, %error, "no se pudieron leer las cookies del WebView");
-                }
-            }
         }
     }
 }
@@ -133,8 +141,44 @@ impl ChallengeSolver for WebViewSolver {
     }
 }
 
-/// Status for the `cloudflare_status` command: no cookie values ever cross the
-/// bridge, only whether a solver exists and which hosts are cached.
+// ---------------------------------------------------------------------------
+// Pending state (shared with the UI through `cloudflare_pending`)
+// ---------------------------------------------------------------------------
+
+/// Host whose verification window is currently open; the UI polls this.
+static PENDING: Mutex<Option<String>> = Mutex::new(None);
+/// Last challenged URL, so `cloudflare_open` can reopen the window after a
+/// cancelled or timed-out verification.
+static LAST_URL: Mutex<Option<String>> = Mutex::new(None);
+
+fn pending_host() -> Option<String> {
+    lock(&PENDING).clone()
+}
+
+/// One verification window at a time; cleared on drop (success, error, cancel).
+struct PendingGuard;
+
+impl PendingGuard {
+    fn claim(host: &str, url: &str) -> Result<Self> {
+        let mut pending = lock(&PENDING);
+        if pending.is_some() {
+            return Err(AppError::Validation(
+                "ya hay una verificación de Cloudflare en curso; completa la ventana abierta"
+                    .to_string(),
+            ));
+        }
+        *pending = Some(host.to_string());
+        *lock(&LAST_URL) = Some(url.to_string());
+        Ok(Self)
+    }
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        *lock(&PENDING) = None;
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct CloudflareStatus {
     pub solver_installed: bool,
@@ -148,12 +192,101 @@ pub fn status() -> CloudflareStatus {
     }
 }
 
-static NEXT_LABEL: AtomicU64 = AtomicU64::new(0);
+/// `{ active, host }` for the search banner while a verification is open.
+#[derive(Debug, Serialize)]
+pub struct PendingStatus {
+    pub active: bool,
+    pub host: Option<String>,
+}
+
+pub fn pending() -> PendingStatus {
+    let host = pending_host();
+    PendingStatus {
+        active: host.is_some(),
+        host,
+    }
+}
+
+/// Tauri command: is a verification window open right now?
+#[tauri::command]
+pub fn cloudflare_pending() -> PendingStatus {
+    pending()
+}
+
+/// Tauri command: open the verification window directly (banner button).
+///
+/// `url` is optional; without it the last challenged URL is reopened. Returns
+/// immediately — the solve runs in the background and the UI follows
+/// `cloudflare_pending`.
+#[tauri::command]
+pub async fn cloudflare_open(url: Option<String>) -> std::result::Result<(), String> {
+    let target = resolve_url(url).map_err(|error| error.to_string())?;
+    if pending_host().is_some() {
+        return Err(
+            "ya hay una verificación de Cloudflare en curso; completa la ventana abierta"
+                .to_string(),
+        );
+    }
+    let solver = tordownloader_pro::cloudflare::solver().ok_or_else(|| {
+        "el solucionador de Cloudflare no está disponible en esta compilación".to_string()
+    })?;
+    let host = tordownloader_pro::cloudflare::host_from_url(&target).map_err(|e| e.to_string())?;
+
+    tauri::async_runtime::spawn(async move {
+        match solver.solve(&target).await {
+            Ok(cookie) => {
+                tordownloader_pro::cloudflare::store(
+                    &host,
+                    &cookie,
+                    tordownloader_pro::cloudflare::DEFAULT_COOKIE_TTL,
+                );
+                tracing::info!(%host, "verificación de Cloudflare completada desde la interfaz");
+            }
+            Err(error) => {
+                tracing::warn!(%host, %error, "verificación de Cloudflare no completada");
+            }
+        }
+    });
+    Ok(())
+}
+
+fn resolve_url(url: Option<String>) -> Result<String> {
+    if let Some(url) = url
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(url);
+    }
+    lock(&LAST_URL).clone().ok_or_else(|| {
+        AppError::Validation(
+            "no hay una verificación de Cloudflare pendiente; vuelve a buscar".to_string(),
+        )
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Tauri window labels allow only `[A-Za-z0-9-_/:]`; hosts contain dots.
+fn window_label(host: &str) -> String {
+    let sanitised: String = host
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("cloudflare-{sanitised}")
 }
 
 /// Cookie header from the WebView store, restricted to `host`.
@@ -184,38 +317,18 @@ fn domain_matches(host: &str, domain: Option<&str>) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
-/// One solve per host at a time; released on drop (success, error, cancel).
-struct BusyGuard<'a> {
-    busy: &'a Mutex<HashSet<String>>,
-    host: String,
-}
-
-impl<'a> BusyGuard<'a> {
-    fn acquire(busy: &'a Mutex<HashSet<String>>, host: String) -> Result<Self> {
-        {
-            let mut set = lock(busy);
-            if !set.insert(host.clone()) {
-                return Err(AppError::Validation(format!(
-                    "ya hay una verificación de Cloudflare en curso para {host}"
-                )));
-            }
-        }
-        Ok(Self { busy, host })
-    }
-}
-
-impl Drop for BusyGuard<'_> {
-    fn drop(&mut self) {
-        lock(self.busy).remove(&self.host);
-    }
-}
-
 /// Closes the verification window however the solve ends.
-struct WindowGuard(Option<WebviewWindow>);
+struct WindowGuard {
+    window: Option<WebviewWindow>,
+    closed: Arc<AtomicBool>,
+}
 
 impl Drop for WindowGuard {
     fn drop(&mut self) {
-        if let Some(window) = self.0.take() {
+        if self.closed.load(Ordering::SeqCst) {
+            return; // the user already closed it
+        }
+        if let Some(window) = self.window.take() {
             if let Err(error) = window.close() {
                 tracing::warn!(%error, "no se pudo cerrar la ventana de verificación");
             }

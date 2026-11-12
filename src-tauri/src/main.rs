@@ -559,6 +559,8 @@ fn main() {
             tmdb_search,
             comet_status,
             cloudflare_status,
+            cloudflare::cloudflare_pending,
+            cloudflare::cloudflare_open,
             search_sources,
             auth_start,
             auth_poll,
