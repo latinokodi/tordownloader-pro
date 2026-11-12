@@ -162,14 +162,13 @@ pub fn stream_url(
 
     let (resource, media_id) = match kind {
         MediaKind::Movie => ("movie", imdb_id.to_string()),
-        MediaKind::Series => {
-            let (Some(season), Some(episode)) = (season, episode) else {
-                return Err(AppError::Validation(
-                    "las series necesitan temporada y episodio".to_string(),
-                ));
-            };
-            ("series", format!("{imdb_id}:{season}:{episode}"))
-        }
+        MediaKind::Series => match (season, episode) {
+            (Some(season), Some(episode)) => ("series", format!("{imdb_id}:{season}:{episode}")),
+            // Torrentio answers `/stream/series/{id}.json` with every release of
+            // the show; rejecting that shape silently dropped the whole source
+            // for plain title searches (the Buscar box sends no season/episode).
+            _ => ("series", imdb_id.to_string()),
+        },
     };
 
     let base = base.trim().trim_end_matches('/');
@@ -429,6 +428,8 @@ mod tests {
         let short_id = stream_url(DEFAULT_BASE, "", MediaKind::Movie, "tt12", None, None);
         assert!(matches!(short_id, Err(AppError::Validation(_))));
 
+        // Incomplete episode context is NOT an error: Torrentio answers the
+        // whole show, which is what a title-only search relies on.
         let no_episode = stream_url(
             DEFAULT_BASE,
             "",
@@ -437,7 +438,10 @@ mod tests {
             Some(1),
             None,
         );
-        assert!(matches!(no_episode, Err(AppError::Validation(_))));
+        assert_eq!(
+            no_episode.expect("series without episode"),
+            "https://torrentio.strem.fun/stream/series/tt11198330.json"
+        );
     }
 
     #[test]

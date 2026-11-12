@@ -252,8 +252,18 @@ async fn transfer_action(
 }
 
 #[tauri::command]
-async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<SearchResult>, String> {
-    state.service.search(&query).await.map_err(bridge_error)
+async fn search(
+    state: State<'_, AppState>,
+    query: String,
+    kind: Option<String>,
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> Result<Vec<SearchResult>, String> {
+    state
+        .service
+        .search_sources(&query, kind.as_deref(), season, episode)
+        .await
+        .map_err(bridge_error)
 }
 
 #[tauri::command]
