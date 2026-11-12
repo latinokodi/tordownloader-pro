@@ -4,22 +4,26 @@
 
 ```
 ┌────────────────────────────────────────────────────────────┐
-│ ui (egui/eframe)   — sólo dibuja y emite comandos          │
-└───────────────┬────────────────────────────────────────────┘
-                │ mpsc::UnboundedSender<UiMsg>  (resultados)
-                │ tokio::spawn                  (acciones)
-┌───────────────▼────────────────────────────────────────────┐
+│ ui/ (HTML/CSS/JS, WebView2) — sólo dibuja y emite comandos │
+└───────────────────────────┬────────────────────────────────┘
+                            │ #[tauri::command] (acciones)
+                            │ eventos Tauri     (resultados)
+┌───────────────────────────▼────────────────────────────────┐
+│ src-tauri/src/main.rs     — puente IPC (DTOs, sin dominio) │
+└───────────────────────────┬────────────────────────────────┘
+                            │
+┌───────────────────────────▼────────────────────────────────┐
 │ app::AppService   — orquesta: add → refresh → enqueue →    │
 │                     finalize (rename + subtítulos + DB)    │
 └───┬──────────┬──────────┬──────────┬──────────┬────────────┘
     │          │          │          │          │
  layout    downloader   worker    debrid      db / cache / secrets / tmdb /
- (puro)    (HTTP/Range) (cola)    (TorBox/RD) metasearch / subtitles
+ (puro)    (HTTP/Range) (cola)    (TorBox/RD) sources / subtitles / parse
 ```
 
 Dependencias prohibidas (verificadas por revisión de imports):
-`ui` **no** importa `reqwest`/`rusqlite`; `layout` es puro (sin E/S ni red);
-`db` no importa `egui`.
+el shell Tauri **no** contiene lógica de dominio; `layout` es puro (sin E/S ni red);
+`db` no importa `tauri`.
 
 ## Concurrencia
 
@@ -55,7 +59,7 @@ esperando una descarga (las descargas son tareas hijas que notifican por canal).
 Migraciones forward-only con `PRAGMA user_version` (v1 actual):
 
 ```sql
-settings(id=1, destination_folder, movies_folder, series_folder, jackett_url,
+settings(id=1, destination_folder, movies_folder, series_folder,
          auto_remove_completed, max_concurrent_downloads, subtitles_enabled,
          subtitle_languages, provider, theme_dark, updated_at)
 
@@ -74,10 +78,10 @@ Los secretos **no** están en la base de datos.
 
 | Decisión | Motivo |
 |---|---|
-| `egui`/`eframe` en lugar de Tauri | rewrite 100 % Rust: sin Node, sin npm, sin supply-chain de JS (que es justo lo que se quiere dejar atrás) |
+| Tauri 2 (WebView2) en lugar de Electron | dominio 100 % Rust con frontend HTML/CSS/JS estático: sin Node, sin npm ni bundler (lo que se quería dejar atrás) |
 | CDN allowlist inyectable | el original tenía la lista fija; aquí es un objeto (`CdnAllowlist`) para poder probar el motor contra un servidor local **sin** debilitar producción (producción exige HTTPS + host de debrid) |
 | Descarga a `<dest>.part` | reanudable y atómica: nunca queda un archivo final a medias; el original escribía directamente sobre el destino |
 | Un trabajo por transferencia | el original encolaba por archivo; aquí se elige el archivo del episodio y se encola uno, lo que mantiene la cola simple y el estado 1:1 con la fila |
-| Jackett/Prowlarr por HTTP (JSON) | el original lanzaba un proceso Python que scrapeaba webs; aquí se consume la API JSON estándar (sin XML, sin subprocesos) |
+| Búsqueda por addons Stremio (Comet + Torrentio) | el original lanzaba procesos Python que scrapeaban webs; aquí se consultan dos addons JSON que devuelven info hashes para el debrid (sin subprocesos) |
 | Subtítulos por HTTPS directo | mismo endpoint que usaba `subtitles.py`, sin proceso hijo |
 | Secretos en Credential Manager | requisito de seguridad: la DB y los logs no contienen tokens |

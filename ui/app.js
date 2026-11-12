@@ -214,12 +214,7 @@ function renderSearch(content) {
     log(`Búsqueda: «${query}»`);
     try {
       // Same as the Electron build: a plain title search, no type/season asked.
-      state.results = await call('search', {
-        query,
-        kind: null,
-        season: null,
-        episode: null,
-      });
+      state.results = await call('search', { query });
       state.resultKinds = {};
       log(`Búsqueda completada: ${state.results.length} resultados`, 'success');
       // Clear the spinner before rendering, otherwise the "consultando

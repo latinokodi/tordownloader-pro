@@ -1,4 +1,4 @@
-//! User data paths, shared by every front-end (egui binary, Tauri shell).
+//! User data paths, shared by the Tauri shell.
 //!
 //! The directory is deliberately **not** the Electron app's
 //! (`tordownloader-pro`): the two builds must never open the same SQLite file.

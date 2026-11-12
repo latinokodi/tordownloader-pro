@@ -297,10 +297,10 @@ impl Db {
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
 
         if current < 1 {
-            // Legacy `settings.jackett_url` (Electron-era, and this build's first
-            // schema) is intentionally left in place when present: the app neither
-            // reads nor writes it any more, and dropping a column would be a
-            // destructive migration. New databases simply omit it.
+            // Unknown/legacy columns on an existing `settings` table are left in
+            // place: this build never reads or writes them, and dropping one would
+            // be a destructive migration. New databases create only the columns
+            // listed in `SETTINGS_COLUMNS`.
             let tx = self.conn.transaction()?;
             tx.execute_batch(
                 r#"
@@ -783,12 +783,12 @@ mod tests {
         assert!(db.get_transfer(id).unwrap().is_some());
     }
 
-    /// A database that still has the retired `settings.jackett_url` column must
-    /// open, read and write normally; the column is simply ignored and preserved.
+    /// A legacy database may carry extra/unknown `settings` columns: it must open,
+    /// read and write normally, and those values must be preserved untouched.
     #[test]
-    fn legacy_jackett_column_is_ignored_but_preserved() {
+    fn unknown_legacy_columns_are_ignored_but_preserved() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("legacy-jackett.db");
+        let path = dir.path().join("legacy-extra.db");
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
@@ -796,10 +796,10 @@ mod tests {
                 CREATE TABLE settings (
                     id INTEGER PRIMARY KEY,
                     destination_folder VARCHAR DEFAULT '',
-                    jackett_url VARCHAR DEFAULT ''
+                    legacy_extra VARCHAR DEFAULT ''
                 );
-                INSERT INTO settings (id, destination_folder, jackett_url)
-                    VALUES (1, 'H:\', 'http://127.0.0.1:9117');
+                INSERT INTO settings (id, destination_folder, legacy_extra)
+                    VALUES (1, 'H:\', 'old-value');
                 "#,
             )
             .unwrap();
@@ -814,14 +814,16 @@ mod tests {
         db.save_settings(&changed).unwrap();
         assert_eq!(db.load_settings().unwrap(), changed);
 
-        // The retired column keeps its old value: nothing reads or overwrites it.
+        // The unknown column keeps its old value: nothing reads or overwrites it.
         let conn = Connection::open(&path).unwrap();
         let raw: String = conn
-            .query_row("SELECT jackett_url FROM settings WHERE id = 1", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT legacy_extra FROM settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
-        assert_eq!(raw, "http://127.0.0.1:9117");
+        assert_eq!(raw, "old-value");
     }
 
     #[test]

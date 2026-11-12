@@ -7,7 +7,7 @@ npm. Por eso la seguridad se trata como requisito, no como extra.
 
 | Qué | Dónde |
 |---|---|
-| Tokens TorBox / Real-Debrid, claves TMDB y Jackett | **Windows Credential Manager** (crate `keyring`, servicio `tordownloader-pro`), nunca en SQLite |
+| Tokens TorBox / Real-Debrid (Token Auth) y clave TMDB | **Windows Credential Manager** (crate `keyring`, servicio `tordownloader-pro`), nunca en SQLite |
 | Base de datos | `%APPDATA%\tordownloader-pro\tordownloader.db` — sólo configuración no secreta |
 
 - Nada de tokens en `Debug`/`Display`: los errores usan `secrets::redact()` (sólo

@@ -32,22 +32,18 @@ las dependencias son crates de Rust, auditables con `cargo deny` / `cargo audit`
 
 ## Interfaz
 
-![Transferencias](docs/design/screen-transfers.png)
+![Buscar](docs/design/tauri-search.png)
 
-Sistema de diseño propio implementado en Rust (sin CSS ni webview): barra lateral
-de navegación con iconos pintados, panel de resumen tipo instrumento, tarjetas de
-transferencia con progreso y estados semánticos, tabla de resultados con columnas
-numéricas alineadas, y tipografía del sistema (Segoe UI + Cascadia Mono).
+Frontend Tauri 2 sobre WebView2: HTML/CSS/JS estático en `ui/` (sin npm ni
+bundler), con barra lateral de navegación, panel de resumen tipo instrumento,
+tarjetas de transferencia con progreso y estados semánticos, tabla de resultados
+con columnas numéricas alineadas y tipografía del sistema (Segoe UI + JetBrains Mono).
 
-| Buscar | Ajustes |
+| Transferencias | Ajustes |
 |---|---|
-| ![Buscar](docs/design/screen-search.png) | ![Ajustes](docs/design/screen-settings.png) |
+| ![Transferencias](docs/design/tauri-downloads.png) | ![Ajustes](docs/design/tauri-settings-auth.png) |
 
-Tokens, componentes, estados y el flujo de verificación visual están en
-[`docs/design/README.md`](docs/design/README.md); la especificación completa en
-[`docs/design/UI-SPEC.md`](docs/design/UI-SPEC.md).
-
-Atajos de teclado: `Ctrl+1` … `Ctrl+4` cambian de pestaña.
+Sistema de diseño y reglas CSS en [`docs/design/TAURI-UI.md`](docs/design/TAURI-UI.md).
 
 ## Requisitos
 
@@ -64,26 +60,26 @@ dentro del binario (`rusqlite` con `bundled`).
 
 ```powershell
 cd F:\PyApps\tordownloaderRust
-cargo build --release
+cargo build -p tordownloader-desktop --release
 ```
 
-El ejecutable queda en `target\release\tordownloader-pro.exe`.
+El ejecutable queda en `target\release\tordownloader-desktop.exe`.
 
 > **Proxy**: en esta máquina el índice de crates.io sólo responde por IPv4. Si
-> `cargo build` falla con `Could not connect to server`, arranca el proxy local
-> `start.ps1` (o exporta `HTTPS_PROXY`) — ver §Solución de problemas.
+> `cargo build` falla con `Could not connect to server`, ejecuta `start.bat`
+> (arranca el proxy y compila) o exporta `HTTPS_PROXY` — ver §Solución de problemas.
 
 ## Ejecutar
 
 ```powershell
 # con el lanzador: comprueba/compila y abre la app
-.\start.ps1
+.\start.bat
 
 # o directamente
-.\target\release\tordownloader-pro.exe
+.\target\release\tordownloader-desktop.exe
 ```
 
-Datos de usuario: `%APPDATA%\tordownloader-pro\`
+Datos de usuario: `%APPDATA%\tordownloader-pro-rust\`
 
 | Archivo | Contenido |
 |---|---|
@@ -93,20 +89,18 @@ Datos de usuario: `%APPDATA%\tordownloader-pro\`
 ## Configuración (Ajustes dentro de la app)
 
 1. **Carpeta de series** / **Carpeta de películas** (o una carpeta genérica).
-2. **Servicio** de debrid y su token:
-   - TorBox → token de API.
-   - Real-Debrid → token de API.
-   Los tokens se guardan cifrados por Windows, nunca en la base de datos ni en logs.
+2. **Servicio** de debrid y **«Vincular cuenta»** (Token Auth con código de
+   dispositivo): TorBox o Real-Debrid. El token se guarda cifrado por Windows,
+   nunca en la base de datos ni en logs; hay un campo de token manual bajo
+   «Avanzado» como respaldo.
 3. **Clave TMDB** (metadatos en español: título/año canónicos de la carpeta).
-4. **URL + clave de Jackett/Prowlarr** para la pestaña Buscar
-   (p. ej. `http://127.0.0.1:9117`).
-5. Descargas simultáneas (1–8, por defecto **3**), subtítulos e idioma.
+4. Descargas simultáneas (1–8, por defecto **3**), subtítulos e idioma.
 
 ## Verificar
 
 ```powershell
-cargo test            # 108 tests: 99 unitarios + 9 de integración con servidor HTTP real
-cargo clippy --all-targets -- -D warnings
+cargo test -p tordownloader-pro
+cargo clippy -p tordownloader-pro -p tordownloader-desktop --all-targets -- -D warnings
 cargo fmt --check
 ```
 
@@ -118,15 +112,16 @@ monótono.
 ## Arquitectura
 
 ```
-ui (egui)  ->  app (orquestación)  ->  core
-              ui/theme + ui/widgets (sistema de diseño, sin CSS)
+ui/ (HTML/CSS/JS, WebView2)  ->  src-tauri (comandos IPC)  ->  app (orquestación)  ->  core
                                        ├─ layout      (Jellyfin, regexes del parser)
                                        ├─ downloader  (Range/resume/truncado/CDN)
                                        ├─ worker      (cola N ranuras, reintentos)
-                                       ├─ debrid      (torbox, realdebrid)
+                                       ├─ debrid      (torbox, realdebrid, auth por token)
                                        ├─ db          (SQLite, migraciones)
                                        ├─ tmdb        (metadatos es-ES)
-                                       ├─ metasearch  (Jackett/Prowlarr JSON)
+                                       ├─ sources     (Comet + Torrentio)
+                                       ├─ comet/torrentio (addons Stremio)
+                                       ├─ parse       (tamaños, hashes, magnets)
                                        ├─ subtitles   (OpenSubtitles-v3 + sidecars)
                                        ├─ cache       (caché de sesión)
                                        └─ secrets     (Windows Credential Manager)
@@ -142,10 +137,10 @@ Detalles en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y seguridad en
 
 | Síntoma | Causa / solución |
 |---|---|
-| `Could not connect to server` al compilar | crates.io no resuelve IPv4/IPv6 aquí. Arranca el proxy: `node "$env:TEMP\cargo-ipv4-proxy.js"` y compila con `HTTPS_PROXY=http://127.0.0.1:8877` (lo hace `start.ps1 -Proxy`). |
+| `Could not connect to server` al compilar | crates.io no resuelve IPv4/IPv6 aquí. Ejecuta `start.bat` (arranca el proxy) o `node "$env:TEMP\cargo-ipv4-proxy.js"` y compila con `HTTPS_PROXY=http://127.0.0.1:8877`. |
 | `link.exe not found` | falta el workload C++ de Visual Studio Build Tools. |
 | La app abre sin fuentes/idioma raro | el binario embebe las fuentes; si ves cuadros, reporta la versión de Windows. |
-| "no hay token de TorBox configurado" | Ajustes → pega el token y pulsa «Guardar ajustes». |
+| "no hay token de TorBox configurado" | Ajustes → «Vincular cuenta» (o token manual en «Avanzado») y pulsa «Guardar». |
 
 ## Licencia
 

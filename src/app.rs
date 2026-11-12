@@ -629,11 +629,6 @@ impl AppService {
         Ok(())
     }
 
-    /// Search the two torrent sources (Comet + Torrentio) for a title.
-    pub async fn search(&self, query: &str) -> Result<Vec<SearchResult>> {
-        self.search_sources(query, None, None, None).await
-    }
-
     /// Search Comet + Torrentio. `kind` is `movie`/`series` (TMDB is asked when
     /// it is `None`), and series searches may pin a season/episode.
     pub async fn search_sources(

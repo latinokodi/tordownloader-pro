@@ -1,5 +1,5 @@
 # TorDownloader PRO — Tauri 2 UI Specification (WebView2 · HTML + CSS custom properties + vanilla ES modules · Spanish)
-Extends `UI-SPEC.md` (egui 0.35). Palette, type scale, spacing, radii, borders, copy and state rules are inherited **unchanged**; §2 lists only what CSS adds — each addition has an exact value and a scope it may not leave. UI-SPEC wins every conflict. No React, no Tailwind, no npm, no build step: one `index.html`, `styles/tokens.css`, `styles/app.css`, ES modules.
+Extends the retired egui-era design spec (archived in git history). Palette, type scale, spacing, radii, borders, copy and state rules are inherited **unchanged**; §2 lists only what CSS adds — each addition has an exact value and a scope it may not leave. UI-SPEC wins every conflict. No React, no Tailwind, no npm, no build step: one `index.html`, `styles/tokens.css`, `styles/app.css`, ES modules.
 
 ## 1. CSS architecture — 2 files, 5 cascade layers
 ```html
@@ -64,7 +64,7 @@ Extends `UI-SPEC.md` (egui 0.35). Palette, type scale, spacing, radii, borders, 
   }
 }
 ```
-## 2. What CSS unlocks that egui could not — exact syntax, exact scope
+## 2. What CSS unlocks over the former egui UI — exact syntax, exact scope
 1. **Layered elevation.** `box-shadow:var(--shadow-1)` for toast / dropdown / popover / tooltip, `var(--shadow-2)` for a modal only. Cards, tiles and rows keep UI-SPEC 1.4 (tone + 1 px border + top highlight) and **never** take a shadow.
 2. **1 px inner highlight / recessed well.** Raised panel: `inset 0 1px 0 rgba(255,255,255,.055)` (already inside `--shadow-1`) or standalone; recessed input: `box-shadow:var(--inset-shade)` (UI-SPEC's `rgba(0,0,0,60)` top shade).
 3. **Gradients — exactly one is permitted:** `--sheen`, only on `.bar--indeterminate .bar__fill`. No gradient text, page background, button or border anywhere else (UI-SPEC §6).

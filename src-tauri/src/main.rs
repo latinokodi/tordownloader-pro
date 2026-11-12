@@ -1,7 +1,7 @@
 //! Tauri 2 desktop shell.
 //!
-//! The entire domain lives in the `tordownloader-pro` library (shared with the
-//! egui build); this crate is only a thin IPC bridge: one command per action the
+//! The entire domain lives in the `tordownloader-pro` library; this crate is
+//! only a thin IPC bridge: one command per action the
 //! UI can trigger, plus DTOs shaped for the webview.
 //!
 //! Secrets never cross the bridge: the frontend learns *whether* a token is
@@ -252,16 +252,10 @@ async fn transfer_action(
 }
 
 #[tauri::command]
-async fn search(
-    state: State<'_, AppState>,
-    query: String,
-    kind: Option<String>,
-    season: Option<u32>,
-    episode: Option<u32>,
-) -> Result<Vec<SearchResult>, String> {
+async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<SearchResult>, String> {
     state
         .service
-        .search_sources(&query, kind.as_deref(), season, episode)
+        .search_sources(&query, None, None, None)
         .await
         .map_err(bridge_error)
 }

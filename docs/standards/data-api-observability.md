@@ -105,7 +105,7 @@ Endpoint paths and JSON field names come from the API-extraction task — this f
 - DB write frequency: MUST NOT write per chunk. Checkpoint progress at most 1 write/second per transfer
   (or every ≥ 8 MiB, whichever is later) plus a final write on completion; coalesce updates in one tx.
 - UI progress: MUST debounce/coalesce events to ≤ 10 Hz per transfer (≥ 100 ms) and only on change,
-  delivered over a channel (`tokio::sync::mpsc`/watch). MUST NOT repaint per chunk or block the egui
+  delivered over a channel (`tokio::sync::mpsc`/watch). MUST NOT re-render per chunk or block the webview
   frame; a frame MUST stay under 8 ms and the UI thread MUST never await network or DB.
 - Verify the budget holds under the 3-slot worst case (one slow provider, one 429 backoff, one fast):
   the fast slot MUST NOT drop below baseline throughput.

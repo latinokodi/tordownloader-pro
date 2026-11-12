@@ -21,7 +21,7 @@ Leyenda: **✅ portado y verificado** · **🟡 portado, verificación parcial**
 | Cliente TorBox (add/list/info/requestdl/delete/user/auth) | 🟡 | contrato y parsing con tests unitarios; sin prueba contra la API real (requiere token) |
 | Cliente Real-Debrid (OAuth device, add/list/info/selectFiles/unrestrict/delete/user) | 🟡 | idem |
 | TMDB (resolve es-ES, validate, temporada, external_ids→IMDb) | 🟡 | parsing con tests; sin clave real en CI |
-| Metasearch (Jackett / Prowlarr JSON) | ✅ | `metasearch` + 5 tests (dedupe por hash, orden por seeders, tamaños, Prowlarr camelCase) — **sustituye** al runner Python |
+| Búsqueda en addons Stremio (Comet + Torrentio) | ✅ | `sources` + `comet` + `torrentio`, con tests de parseo y fixtures reales — **sustituye** al runner Python y a Jackett/Prowlarr |
 | Subtítulos (OpenSubtitles-v3 + validación + escritura atómica) | 🟡 | validación/HTML/nombres con tests; la descarga real depende de red externa |
 
 ## Interfaz
@@ -31,7 +31,7 @@ Leyenda: **✅ portado y verificado** · **🟡 portado, verificación parcial**
 | Ventana nativa, tema oscuro, pestañas | ✅ |
 | Transferencias: estado, barra de progreso, error, reintentar/cancelar/quitar | ✅ |
 | Buscar: consulta, tipo, temporada/episodio, tabla de resultados, añadir | ✅ |
-| Ajustes: carpetas, servicio, tokens, TMDB, Jackett, ranuras, subtítulos | ✅ |
+| Ajustes: carpetas, servicio, vinculación de cuenta, TMDB, ranuras, subtítulos | ✅ |
 | Registro de actividad (500 líneas) | ✅ |
 | Flujo de dispositivo (device-code) con botón «Vincular» | ❌ clientes implementados (`auth_start`/`auth_poll`), falta el modal |
 | Selector por episodio con desplegable de archivos candidatos | ❌ sustituido por búsqueda + añadir (la elección de archivo dentro del torrent sí existe: `app::choose_file`) |

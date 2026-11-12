@@ -1,7 +1,8 @@
-//! Shared helpers for the search engines.
+//! Shared parsing helpers (sizes, hashes, magnets, labels, HTML entities).
 //!
-//! Every site renders sizes, hashes and entities differently; these functions
-//! are the small, well-tested layer the parsers share.
+//! The torrent sources (Comet, Torrentio) and the release-name parser render
+//! these values slightly differently; these functions are the small, well-tested
+//! layer they share.
 
 use once_cell::sync::Lazy;
 use regex::Regex;

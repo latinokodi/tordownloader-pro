@@ -1,12 +1,12 @@
 # Rust Core Standards — TorDownloader PRO (Rust rewrite)
 
-Applies to all `src/**`: Rust 1.93, `x86_64-pc-windows-msvc`, tokio + reqwest + rusqlite (`bundled`) + serde + eframe/egui + thiserror/anyhow + tracing. No Node/npm in the tree.
+Applies to all `src/**`: Rust 1.93, `x86_64-pc-windows-msvc`, tokio + reqwest + rusqlite (`bundled`) + serde + Tauri 2 + thiserror/anyhow + tracing. The frontend is static HTML/CSS/JS (no npm, no bundler).
 `MUST` = review blocker. `PREFER` = default; deviation needs a one-line PR rationale. Only the Lead approves edits to this file or Cargo.toml.
 
 ## 1. Layout and module boundaries
 
-- MUST keep `src/main.rs` (wiring only), `src/core/` (pure domain), `src/infra/` (reqwest, rusqlite, filesystem impls), `src/app/` (actors, orchestration), `src/ui/` (egui).
-- Dependency direction is one-way: `ui -> app -> core`, `infra -> core` (implements ports), `main` wires everything. `core` MUST NOT import reqwest, rusqlite, egui, tokio, or tracing.
+- MUST keep `src-tauri/` (IPC bridge only), `ui/` (static webview frontend) and `src/` (pure domain + orchestration + adapters).
+- Dependency direction is one-way: `ui -> src-tauri -> app -> core`, `infra -> core` (implements ports), `src-tauri` wires everything. `core` MUST NOT import reqwest, rusqlite, tauri, tokio, or tracing.
 - Every no-I/O decision lives in `core`: queue slot assignment, pause/resume state machine, Range/offset math, retry/backoff schedule, error classification, Jellyfin path rendering, filename sanitizing, subtitle pairing, settings precedence.
 - Ports are declared in `core/ports.rs` (`Clock`, `HttpTransport`, `DebridService`, `MetadataSource`, `TransferStore`) and implemented in `infra`; `app`/`ui` depend on port types, never concrete clients.
 - Provider DTOs live beside their provider module and may derive `serde`; DTO -> domain conversion is `TryFrom` at the provider boundary; a DTO MUST NOT appear in `app`, `ui`, or DB signatures.
@@ -37,7 +37,7 @@ Applies to all `src/**`: Rust 1.93, `x86_64-pc-windows-msvc`, tokio + reqwest + 
 
 ## 4. Async, cancellation, timeouts
 
-- One `#[tokio::main(flavor = "multi_thread")]`; the egui main thread never blocks on tokio. No `block_on` outside tests, no nested runtime, no `std::thread::sleep` — use `tokio::time::sleep`.
+- One tokio multi-thread runtime in the Tauri shell; the UI thread never blocks on tokio. No `block_on` outside tests, no nested runtime, no `std::thread::sleep` — use `tokio::time::sleep`.
 - Build one `reqwest::Client` per provider at startup and reuse it; set `connect_timeout`; apply `tokio::time::timeout` per call (search 15s, debrid API 30s, resolve 60s) and a 60s no-progress stall timeout to downloads.
 - Cancellation is a `watch`/token checked in `tokio::select!` around every await loop; on cancel flush and sync the `.part` file, persist bytes, drop the handle, then return. Never rely on future-drop for cleanup.
 - All rusqlite calls, hashing, directory scans, and `std::fs` work run inside `spawn_blocking`; await the handle and map `JoinError`; never touch `std::fs` in an async hot path.
@@ -87,9 +87,9 @@ Applies to all `src/**`: Rust 1.93, `x86_64-pc-windows-msvc`, tokio + reqwest + 
 - Settings go through one typed `SettingsRepo` (typed getters/setters, defaults in one place); no ad-hoc SQL elsewhere; provider tokens are never logged.
 - DB tests use a unique temp-directory file (not a shared `:memory:`), apply migrations, assert round-trips and state strings, then delete the directory. (architecture-patterns; rust-pro)
 
-## 8. egui UI thread
+## 8. UI thread (webview)
 
-- `ui` is the only module touching `egui`; `core` and `app` MUST be testable without an `egui::Context`.
+- Tauri commands are the only place touching `tauri`; `core` and `app` MUST be testable without a webview.
 - `update()` is non-blocking: no `.await`, network, DB, `std::fs`, or blocking channel read; it reads the latest snapshot and drains events with a bounded `try_recv` loop (<=500/frame).
 - UI actions send `AppCommand` through an mpsc sender; UI never calls app/infra functions synchronously.
 - Call `ctx.request_repaint()` after a command and `request_repaint_after(250ms)` only while transfers are active; idle UI requests no repaints.
@@ -132,11 +132,11 @@ Applies to all `src/**`: Rust 1.93, `x86_64-pc-windows-msvc`, tokio + reqwest + 
 - `Arc<Mutex<QueueState>>` shared with the UI, or any lock guard held across `.await`.
 - `anyhow::Result` in a `core`/`infra` public API, or `?` mixing error types without an explicit map.
 - `unwrap()`/`expect()` on HTTP, DB, JSON, path, or file results (including "temporary" debug code).
-- Blocking `std::fs`, rusqlite, or `std::process` inside async tasks or on the egui thread.
+- Blocking `std::fs`, rusqlite, or `std::process` inside async tasks or on the UI thread.
 - Unbounded progress channels, per-chunk DB writes, or one DB connection per request.
 - Retrying POST/debrid mutations or all 4xx; fixed `sleep` loops instead of classified backoff/`Retry-After`.
 - Reading a media body with `resp.bytes()` into memory, or resuming without validating `206` + `Content-Range`.
-- Business, API, or path logic inside `egui` `update`, or provider-specific HTTP inside `app`.
+- Business, API, or path logic inside a Tauri command, or provider-specific HTTP inside `app`.
 - String-built paths, unsanitized release titles on disk, or overwriting existing files without a policy.
 - Logging tokens/keys/signed URLs or full response bodies.
 - Duplicated queue truth across UI, actor, and DB (three sources of truth).

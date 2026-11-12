@@ -39,7 +39,7 @@ Red-Green-Refactor, one behavior per cycle; MUST watch the test fail for the rig
 6. Repository writes against in-memory SQLite; assert the final row, not SQL strings.
 7. Orchestrator wiring; end-to-end test last.
 
-MUST introduce these seams during RED, not after: `trait HttpClient` (status, headers, byte stream), `trait Clock`, `trait FileSystem`/`FileSink` (create-temp, write-at, len, sync, rename, remove, exists), `trait SecretStore`, `trait Repository`, `trait Sleeper`/`Backoff`, `trait IdGen`. Production impls (reqwest, `std::fs`, rusqlite, OS credential store) stay outside logic modules; tests build only fakes and MUST assert observable behavior, never mock call counts. Bug fix starts with a failing regression test. Refactor MUST keep tests green and land separately from behavior change. egui layout is exempt from TDD; its state and wiring are not.
+MUST introduce these seams during RED, not after: `trait HttpClient` (status, headers, byte stream), `trait Clock`, `trait FileSystem`/`FileSink` (create-temp, write-at, len, sync, rename, remove, exists), `trait SecretStore`, `trait Repository`, `trait Sleeper`/`Backoff`, `trait IdGen`. Production impls (reqwest, `std::fs`, rusqlite, OS credential store) stay outside logic modules; tests build only fakes and MUST assert observable behavior, never mock call counts. Bug fix starts with a failing regression test. Refactor MUST keep tests green and land separately from behavior change. UI markup/CSS is exempt from TDD; its state and wiring are not.
 
 ## 3. Review gates — a diff MUST pass all (code-review-checklist, code-review-and-quality)
 

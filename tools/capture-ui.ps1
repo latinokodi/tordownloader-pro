@@ -1,6 +1,6 @@
 # Captures the TorDownloader PRO window to a PNG so UI changes can be reviewed.
 #
-#   .\tools\capture-ui.ps1 [-Out <path>] [-ProcessName tordownloader-pro]
+#   .\tools\capture-ui.ps1 [-Out <path>] [-ProcessName tordownloader-desktop]
 #
 # Requires the app to be running. Brings the window to the foreground, then grabs
 # the window rectangle (physical pixels, after enabling DPI awareness).
@@ -8,7 +8,7 @@
 [CmdletBinding()]
 param(
     [string]$Out = (Join-Path $env:TEMP 'tdp-ui.png'),
-    [string]$ProcessName = 'tordownloader-pro'
+    [string]$ProcessName = 'tordownloader-desktop'
 )
 
 $ErrorActionPreference = 'Stop'

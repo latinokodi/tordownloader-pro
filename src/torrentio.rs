@@ -27,9 +27,9 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::engines::{magnet_from_hash, parse_size};
 use crate::error::{AppError, Result};
 use crate::layout::MediaKind;
+use crate::parse::{magnet_from_hash, parse_size};
 
 /// Public Torrentio instance this build talks to by default.
 pub const DEFAULT_BASE: &str = "https://torrentio.strem.fun";

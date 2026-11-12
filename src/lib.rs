@@ -2,9 +2,9 @@
 //!
 //! Architecture (see `docs/standards/rust-core.md`):
 //! ```text
-//! ui (egui)  ->  app (orchestration)  ->  core (layout, downloader, debrid, db, cache)
+//! Tauri shell (ui/)  ->  app (orchestration)  ->  core (layout, downloader, debrid, db, cache)
 //! ```
-//! The core modules never touch the GUI; the GUI never touches the network. All
+//! The core modules never touch the UI; the UI never touches the network. All
 //! blocking work (SQLite, hashing, filesystem scans) runs inside `spawn_blocking`.
 
 pub mod app;
@@ -13,10 +13,10 @@ pub mod comet;
 pub mod db;
 pub mod debrid;
 pub mod downloader;
-pub mod engines;
 pub mod error;
 pub mod http;
 pub mod layout;
+pub mod parse;
 pub mod paths;
 pub mod secrets;
 pub mod sources;

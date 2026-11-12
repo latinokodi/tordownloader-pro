@@ -1,4 +1,4 @@
-# Delivery & UI Standards — TorDownloader PRO (Rust/egui)
+# Delivery & UI Standards — TorDownloader PRO (Rust/Tauri)
 
 Normative for every change in this repo. MUST = required, MUST NOT = forbidden, PREFER = default unless justified in the commit/PR body. Skill source cited per section. Behavior parity reference: `docs/port-spec.md` and the original app `F:\PyApps\tordownloaderElectron` (read-only, never edited). UI language is Spanish; code identifiers are English.
 
@@ -17,7 +17,7 @@ text.heading #EAEAEA   text.main #E0E0E0   text.muted #888888
 ```
 
 - Body-text contrast MUST be ≥4.5:1; `text.muted` is for labels/secondary data only, never for errors. State MUST NOT be color-only: always color + Spanish label.
-- Fonts: UI = Segoe UI (system; no bundled font); data/IDs/logs = JetBrains Mono. Sizes in egui points: 11 caption/label (uppercase), 13 body, 15 row/card title, 20 screen title, 28 KPI. MUST NOT go below 11pt. Line height ≥1.35.
+- Fonts: UI = Segoe UI (system; no bundled font); data/IDs/logs = JetBrains Mono. Sizes in CSS px: 11 caption/label (uppercase), 13 body, 15 row/card title, 20 screen title, 28 KPI. MUST NOT go below 11pt. Line height ≥1.35.
 - Percentages, speeds, ETAs, sizes and hashes MUST be mono, right-aligned, tabular.
 
 ## 2. Transfer row contract (ui-ux-pro-max)
@@ -32,8 +32,8 @@ text.heading #EAEAEA   text.main #E0E0E0   text.muted #888888
 ## 3. Window, DPI, repaint, threading (ui-ux-pro-max)
 
 - Window MUST default to 1280×800 logical, min 1024×640, resizable; size/position MUST persist and be clamped to the active monitor work area on restore (multi-monitor, DPI change).
-- Sizing MUST be in egui points; MUST NOT hardcode physical pixels. Verify 100/125/150/200% and a mixed-DPI two-monitor setup.
-- Repaint MUST be event-driven: `request_repaint()` only on input/state change; while transfers are active use `request_repaint_after(Duration::from_millis(250))`; with nothing running the app MUST NOT schedule repaints (no busy loop). A finished background task MUST wake the UI via a cloned `egui::Context`.
+- Sizing MUST be in CSS px; MUST NOT assume a physical pixel ratio. Verify 100/125/150/200% and a mixed-DPI two-monitor setup.
+- The webview MUST update only on state change (no polling loop): while transfers are active refresh about every 250 ms; with nothing running the UI MUST NOT poll. A finished background task MUST notify the UI through a Tauri event.
 - The UI thread MUST NOT perform network, file, DB or blocking work, `std::thread::sleep`, `reqwest::blocking`, long rusqlite queries, or blocking channel reads. All I/O in tokio tasks; UI drains its channel once per frame.
 - Background tasks own state and publish immutable snapshots (`Arc<Snapshot>` via `watch`, or delta messages over `mpsc`); the UI renders snapshots and sends commands back. The UI MUST NOT mutate task state directly; rendering MUST be a pure function of snapshot + local widget state, O(visible rows) per frame.
 - Long lists (Biblioteca, Registros) MUST virtualize with `ScrollArea::show_rows`; logs use a bounded ring buffer (≤2000 lines).
@@ -61,7 +61,7 @@ text.heading #EAEAEA   text.main #E0E0E0   text.muted #888888
 ## 6. Documentation (documentation-templates)
 
 - Required files: `README.md`, `ARCHITECTURE.md`, `SECURITY.md`, `CHANGELOG.md` (Keep a Changelog), `docs/port-spec.md` (paridad funcional original→Rust: pantallas, estados, comportamientos), `docs/standards/`.
-- README MUST contain copy-paste commands for build, run (`start.ps1`), tests, release exe and the proxy requirement, plus Rust 1.93 / `x86_64-pc-windows-msvc` / edition 2024.
+- README MUST contain copy-paste commands for build, run (`start.bat`), tests, release exe and the proxy requirement, plus Rust 1.93 / `x86_64-pc-windows-msvc` / edition 2024.
 - Every doc MUST start with one H1, use H2/H3 hierarchy and sentence case, fenced code with a language, tables for configuration, and one topic per section.
 - README, ARCHITECTURE and CHANGELOG MUST link `docs/port-spec.md`; user-visible behavior changes MUST update CHANGELOG and port-spec in the same commit.
 - Docs MUST NOT contain secrets (TorBox/RD keys, cookies, tokens), personal absolute paths (`C:\Users\<nombre>`), machine-specific config or invented licenses; use `<ruta>` placeholders. Prose is English; quoted UI strings stay Spanish.
@@ -77,9 +77,9 @@ text.heading #EAEAEA   text.main #E0E0E0   text.muted #888888
 
 ## 8. PowerShell / Windows shell (powershell-windows; windows-shell-reliability)
 
-- `start.ps1` at the repo root MUST be the single documented entry point: `.\start.ps1`, `-Release`, `-NoBuild`, `-Dist`; it MUST resolve everything from `$PSScriptRoot` with `Join-Path` and contain no personal absolute paths.
+- `start.bat` at the repo root MUST be the single documented entry point: `start.bat`, `release`, `test`, `help`; it MUST resolve everything from `%~dp0` and contain no personal absolute paths.
 - It MUST set `Set-StrictMode -Version Latest` and `$ErrorActionPreference = 'Stop'`, wrap work in try/catch, check `$LASTEXITCODE` after every native command, and exit 0 / 1 (build) / 2 (toolchain) / 3 (launch).
-- Execution policy MUST be handled at invocation, not by mutating the machine: document `powershell -ExecutionPolicy Bypass -File .\start.ps1`; MUST NOT call `Set-ExecutionPolicy` machine-wide.
+- Execution policy MUST not require mutating the machine: document `start.bat`; MUST NOT call `Set-ExecutionPolicy` machine-wide.
 - Builds MUST be deterministic: pinned toolchain (`rust-toolchain.toml`), `cargo build --release --locked`, a short `CARGO_TARGET_DIR`, then copy the exe to `dist\`; no ad-hoc cargo flags.
 - This environment needs an HTTP proxy for crates.io: the script MUST require `$env:HTTP_PROXY`/`$env:HTTPS_PROXY` (or `-Proxy`) and fail fast with an actionable Spanish message; it MUST NEVER embed proxy credentials.
 - Paths MUST be quoted (`& "C:\..."`), full cmdlets used in scripts (`Remove-Item`, not `del`), and no aliases. Nulls MUST be checked before `.Count`/`.Length`.
@@ -96,5 +96,5 @@ text.heading #EAEAEA   text.main #E0E0E0   text.muted #888888
 6. Fabricated or stale progress/ETA presented as live.
 7. Secrets or personal absolute paths in docs, commits or scripts.
 8. Committed `target/`, `dist/`, DB files, keys or `.exe`.
-9. `start.ps1` with hardcoded user paths, missing `$ErrorActionPreference`, unchecked `$LASTEXITCODE`, or unquoted paths.
+9. `start.bat` with hardcoded user paths, unchecked `%ERRORLEVEL%`, or unquoted paths.
 10. Tag whose `vX.Y.Z` differs from `Cargo.toml`, or a moved published tag.
