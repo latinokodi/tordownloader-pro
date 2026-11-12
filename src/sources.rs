@@ -163,9 +163,30 @@ pub async fn search_by_title(
             Err(error) => tracing::debug!(%error, ?candidate, "tmdb lookup failed"),
         }
     }
+    // Direct tracker scrapes (native ports of the qBittorrent-format plugins).
+    let engine_hits = crate::engines::EngineSearch::registry(http.clone())
+        .search(title)
+        .await
+        .unwrap_or_default();
+    tracing::debug!(count = engine_hits.len(), "engine hits");
+    collected.extend(engine_hits.into_iter().map(|hit| {
+        let info_hash = hit.magnet.as_deref().and_then(crate::parse::extract_hash);
+        let indexer = hit.engine.clone();
+        SearchResult {
+            title: hit.name,
+            size_bytes: hit.size_bytes,
+            seeders: hit.seeds,
+            peers: hit.peers,
+            indexer,
+            magnet: hit.magnet,
+            info_hash,
+            link: hit.torrent_url,
+        }
+    }));
+
     if collected.is_empty() {
         return Err(crate::error::AppError::Validation(format!(
-            "no se encontró nada para «{title}» en Comet ni Torrentio"
+            "no se encontró nada para «{title}» en Comet, Torrentio ni los trackers"
         )));
     }
     Ok(merge(collected))

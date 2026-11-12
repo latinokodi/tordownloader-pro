@@ -83,6 +83,31 @@ async function call(command, args = {}) {
   }
 }
 
+/** Cloudflare verification hint under the search form (see `src/cloudflare.rs`). */
+function showCloudflareBanner() {
+  const form = $('search-form');
+  if (!form || $('cloudflare-banner')) return;
+  const banner = document.createElement('div');
+  banner.id = 'cloudflare-banner';
+  banner.className = 'glass-panel result-row';
+  banner.style.marginBottom = '16px';
+  const main = document.createElement('div');
+  main.className = 'result-main';
+  const meta = document.createElement('div');
+  meta.className = 'result-meta';
+  const label = document.createElement('span');
+  label.className = 'accent';
+  label.textContent = 'Cloudflare pidió verificación';
+  meta.append(label);
+  const detail = document.createElement('div');
+  detail.style.marginTop = '6px';
+  detail.textContent =
+    'Se abrió una ventana para resolverla. Vuelve a buscar cuando termine.';
+  main.append(meta, detail);
+  banner.append(main);
+  form.insertAdjacentElement('afterend', banner);
+}
+
 const STATUS = {
   queued: { label: 'En cola', cls: 'status-pending' },
   pending: { label: 'Esperando al debrid', cls: 'status-scraping' },
@@ -208,6 +233,8 @@ function renderSearch(content) {
 
   $('search-form').addEventListener('submit', async (event) => {
     event.preventDefault();
+    const stale = $('cloudflare-banner');
+    if (stale) stale.remove();
     const query = $('search-input').value.trim();
     if (!query || state.busy.search) return;
     state.busy.search = true;
@@ -222,7 +249,11 @@ function renderSearch(content) {
       state.busy.search = false;
       render();
     } catch (error) {
-      toast(`No se pudo buscar: ${error.message}`, 'error');
+      const message = String(error?.message ?? error);
+      toast(`No se pudo buscar: ${message}`, 'error');
+      // A Cloudflare challenge is solved in a separate WebView2 window; tell
+      // the user to search again once it closes.
+      if (/cloudflare/i.test(message)) showCloudflareBanner();
     } finally {
       state.busy.search = false;
     }

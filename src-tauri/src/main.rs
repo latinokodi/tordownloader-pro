@@ -9,6 +9,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cloudflare;
+
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -370,6 +372,13 @@ async fn comet_status(state: State<'_, AppState>) -> Result<CometStatus, String>
     })
 }
 
+/// Whether Cloudflare verification is available, plus the hosts with a cached
+/// clearance. Cookie values never cross the bridge.
+#[tauri::command]
+fn cloudflare_status() -> cloudflare::CloudflareStatus {
+    cloudflare::status()
+}
+
 /// Search the two torrent sources (Comet + Torrentio) for a title.
 ///
 /// The title is resolved to an IMDb id through TMDB; each source failure is
@@ -527,6 +536,13 @@ fn main() {
             })?;
             app.manage(AppState { service });
             tracing::info!(db = %db_path.display(), "servicio iniciado");
+
+            // Cloudflare challenges are solved in a hidden WebView2 window that
+            // shares this app's cookie profile (see `src-tauri/src/cloudflare.rs`).
+            tordownloader_pro::cloudflare::install_solver(Arc::new(
+                cloudflare::WebViewSolver::new(app.handle().clone()),
+            ));
+            tracing::info!("solucionador de Cloudflare (WebView2) instalado");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -542,6 +558,7 @@ fn main() {
             validate_tmdb_key,
             tmdb_search,
             comet_status,
+            cloudflare_status,
             search_sources,
             auth_start,
             auth_poll,

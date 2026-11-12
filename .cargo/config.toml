@@ -1,0 +1,4 @@
+# The Cloudflare tests mutate process-wide state (cookie cache + installed
+# solver), so the test binary must not run tests in parallel.
+[env]
+RUST_TEST_THREADS = "1"
