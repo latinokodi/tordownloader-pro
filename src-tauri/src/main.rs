@@ -47,6 +47,8 @@ struct AppInfo {
     preview: bool,
     /// Debug builds only: open a specific view (`TDP_UI_VIEW`).
     initial_view: Option<String>,
+    /// Debug builds only: open the configuration modal (`TDP_UI_SETTINGS`).
+    open_settings: bool,
 }
 
 #[derive(Serialize)]
@@ -150,6 +152,7 @@ async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
         } else {
             None
         },
+        open_settings: cfg!(debug_assertions) && std::env::var("TDP_UI_SETTINGS").is_ok(),
     })
 }
 

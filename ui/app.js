@@ -836,6 +836,7 @@ async function boot() {
       state.tmdbResults = previewTmdb();
     }
     render();
+    if (state.appInfo.open_settings) openSettings();
     setInterval(() => {
       if (!state.preview) refreshTransfers();
     }, 5000);

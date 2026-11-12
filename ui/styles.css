@@ -446,7 +446,19 @@ body::after {
   font-family: var(--font-mono); font-size: 11px; text-transform: uppercase;
   letter-spacing: 0.05em; color: var(--text-muted);
 }
-.field-hint { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); margin-top: -6px; margin-bottom: 12px; }
+.field-hint { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); margin: 0 0 12px; line-height: 1.5; }
+
+/* Debrid token-auth block: button, pending code and the manual-token fallback
+   stack vertically. The hint used to carry a negative top margin, which pulled
+   the "Avanzado" summary and hint text on top of the button. */
+.auth-box { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.auth-box .field-hint { margin-bottom: 0; }
+.auth-box .btn { margin-top: 2px; }
+
+details#auth-advanced { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-color); }
+details#auth-advanced > summary { margin: 0 0 10px; cursor: pointer; color: var(--accent); }
+details#auth-advanced > summary:hover { color: var(--accent-hover); }
+details#auth-advanced[open] > summary { margin-bottom: 14px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-color); }
 .toggle-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-main); }
 .toggle-row input[type='checkbox'] { appearance: none; width: 14px; height: 14px; border: 1px solid var(--border-color); background: var(--bg-input); cursor: pointer; position: relative; }
