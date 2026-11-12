@@ -521,6 +521,59 @@ async function refreshAppInfo() {
 
 // ─────────────────────────────── settings ────────────────────────────────
 
+// ── TMDB key validation ─────────────────────────────────────────────────
+let tmdbStatusTimer = null;
+
+function setTmdbStatus(kind, text) {
+  const node = $('tmdb-status');
+  if (!node) return;
+  node.className = `field-hint validate-status ${kind}`;
+  node.textContent = text;
+}
+
+async function validateTmdbKey(overrideKey) {
+  if (!$('tmdb-status')) return false;
+  const button = $('btn-validate-tmdb');
+  const typed = (overrideKey ?? $('set-tmdb').value ?? '').trim();
+  setTmdbStatus('pending', 'Validando clave…');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Validando…';
+  }
+  try {
+    const result = await call('validate_tmdb_key', { key: typed.length ? typed : null });
+    setTmdbStatus(result.ok ? 'ok' : 'bad', `${result.ok ? '✓' : '✗'} ${result.detail}`);
+    log(`TMDB: ${result.detail}`, result.ok ? 'success' : 'error');
+    return result.ok;
+  } catch (error) {
+    setTmdbStatus('bad', `✗ ${error.message}`);
+    return false;
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Validar';
+    }
+  }
+}
+
+function scheduleTmdbValidation() {
+  clearTimeout(tmdbStatusTimer);
+  const typed = $('set-tmdb').value.trim();
+  if (!typed) {
+    setTmdbStatus(
+      '',
+      state.settingsView?.tmdb_key_set
+        ? 'Hay una clave guardada · pulsa Validar para comprobarla'
+        : '',
+    );
+    return;
+  }
+  if (typed.length < 16) {
+    setTmdbStatus('pending', 'La clave v3 de TMDB tiene 32 caracteres.');
+    return;
+  }
+  tmdbStatusTimer = setTimeout(() => validateTmdbKey(typed), 700);
+}
 function openSettings() {
   loadSettings()
     .then((view) => {
@@ -537,12 +590,26 @@ function openSettings() {
       $('set-torbox').value = '';
       $('set-rd').value = '';
       $('set-tmdb').value = '';
-      $('set-torbox').placeholder = view.torbox_token_set ? 'definido ✓ (dejar vacío para conservar)' : 'sin configurar';
-      $('set-rd').placeholder = view.realdebrid_token_set ? 'definido ✓ (dejar vacío para conservar)' : 'sin configurar';
-      $('set-tmdb').placeholder = view.tmdb_key_set ? 'definido ✓ (dejar vacío para conservar)' : 'sin configurar';
+      $('set-torbox').placeholder = view.torbox_token_set ? 'definido ✓ · vacío = conservar' : 'sin configurar';
+      $('set-rd').placeholder = view.realdebrid_token_set ? 'definido ✓ · vacío = conservar' : 'sin configurar';
+      $('set-tmdb').placeholder = view.tmdb_key_set ? 'definido ✓ · vacío = conservar' : 'sin configurar';
+      // Validation feedback: check the stored key immediately, and any typed
+      // key live (debounced), so there is always a visible sign of validity.
+      setTmdbStatus('', view.tmdb_key_set ? 'Comprobando la clave guardada…' : '');
+      if (view.tmdb_key_set) {
+        validateTmdbKey(null);
+      } else {
+        setTmdbStatus('', 'Sin clave configurada.');
+      }
       authStop();
       authShowIdle(view);
       $('settings-modal').classList.remove('hidden');
+      // Debug capture: jump to the metadata section so the TMDB validation
+      // sign is visible in a screenshot (release builds never set this flag).
+      if (state.appInfo?.open_settings) {
+        const panel = document.querySelector('.modal-panel');
+        if (panel) panel.scrollTop = panel.scrollHeight;
+      }
     })
     .catch((error) => toast(`No se pudieron leer los ajustes: ${error.message}`, 'error'));
 }
@@ -713,6 +780,9 @@ function closeSettings() {
 $('btn-settings').addEventListener('click', openSettings);
 $('btn-settings-close').addEventListener('click', closeSettings);
 $('settings-form').addEventListener('submit', saveSettings);
+$('btn-validate-tmdb')?.addEventListener('click', () => validateTmdbKey(null));
+$('set-tmdb')?.addEventListener('input', scheduleTmdbValidation);
+$('set-tmdb')?.addEventListener('paste', () => setTimeout(scheduleTmdbValidation, 0));
 $('btn-auth-start').addEventListener('click', authStart);
 $('btn-auth-cancel').addEventListener('click', () => {
   authStop();

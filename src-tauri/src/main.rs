@@ -286,22 +286,54 @@ async fn add_magnet(
         .map_err(bridge_error)
 }
 
+#[derive(Serialize)]
+struct TmdbCheck {
+    ok: bool,
+    detail: String,
+}
+
+/// Validate a TMDB API key. `key: None` checks the key already stored in the
+/// credential manager (used when the settings modal opens); a provided key is
+/// checked without saving it, so the form can give immediate feedback.
 #[tauri::command]
-async fn validate_tmdb(state: State<'_, AppState>) -> Result<bool, String> {
-    let key = state
-        .service
-        .secret(secrets::KEY_TMDB)
-        .map_err(bridge_error)?
-        .unwrap_or_default();
-    if key.trim().is_empty() {
-        return Err("Falta la clave de TMDB. Añádela en Ajustes › Metadatos.".to_string());
-    }
+async fn validate_tmdb_key(
+    state: State<'_, AppState>,
+    key: Option<String>,
+) -> Result<TmdbCheck, String> {
+    let candidate = key
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            state
+                .service
+                .secret(secrets::KEY_TMDB)
+                .ok()
+                .flatten()
+                .filter(|value| !value.trim().is_empty())
+        });
+
+    let Some(candidate) = candidate else {
+        return Ok(TmdbCheck {
+            ok: false,
+            detail: "Sin clave: pega la clave v3 y pulsa Validar.".to_string(),
+        });
+    };
+
     let client = tordownloader_pro::tmdb::TmdbClient::new(
         state.service.http().clone(),
         BaseUrls::default().tmdb_api,
-        Some(key),
+        Some(candidate),
     );
-    client.validate().await.map(|_| true).map_err(bridge_error)
+    Ok(match client.validate().await {
+        Ok(()) => TmdbCheck {
+            ok: true,
+            detail: "Clave válida — TMDB responde correctamente.".to_string(),
+        },
+        Err(error) => TmdbCheck {
+            ok: false,
+            detail: format!("Clave rechazada: {error}"),
+        },
+    })
 }
 
 #[derive(Serialize)]
@@ -503,7 +535,7 @@ fn main() {
             transfer_action,
             search,
             add_magnet,
-            validate_tmdb,
+            validate_tmdb_key,
             tmdb_search,
             comet_status,
             search_sources,

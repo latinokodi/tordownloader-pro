@@ -491,3 +491,11 @@ details#auth-advanced[open] > summary { margin-bottom: 14px; }
   * { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }
 
+
+/* Inline credential validation (TMDB key): input + Validar + live status line. */
+.validate-row { display: flex; gap: 8px; align-items: center; }
+.validate-row .input-field { flex: 1; }
+.validate-status { min-height: 14px; margin: 4px 0 12px; }
+.validate-status.ok { color: var(--success); }
+.validate-status.bad { color: var(--danger); }
+.validate-status.pending { color: var(--text-muted); }

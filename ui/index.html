@@ -146,7 +146,11 @@
         <div class="settings-section">
           <span class="section-label">Metadatos y búsqueda</span>
           <div class="field-row"><label for="set-tmdb">Clave TMDB</label>
-            <input class="input-field" id="set-tmdb" type="password" placeholder="sin configurar" /></div>
+            <div class="validate-row">
+              <input class="input-field" id="set-tmdb" type="password" placeholder="clave v3 de themoviedb.org" />
+              <button type="button" class="btn btn-xs" id="btn-validate-tmdb">Validar</button>
+            </div></div>
+          <div class="field-hint validate-status" id="tmdb-status" role="status" aria-live="polite"></div>
           <div class="field-hint">Las fuentes de búsqueda se consultan automáticamente: Comet y Torrentio. No requieren configuración.</div>
         </div>
 
