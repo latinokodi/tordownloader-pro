@@ -44,6 +44,10 @@ const SETTINGS_COLUMNS: &[(&str, &str)] = &[
         "subtitle_languages TEXT NOT NULL DEFAULT 'es'",
     ),
     ("provider", "provider TEXT NOT NULL DEFAULT 'torbox'"),
+    (
+        "allow_any_file",
+        "allow_any_file INTEGER NOT NULL DEFAULT 0",
+    ),
     ("theme_dark", "theme_dark INTEGER NOT NULL DEFAULT 1"),
     ("updated_at", "updated_at TEXT NOT NULL DEFAULT ''"),
 ];
@@ -220,6 +224,9 @@ pub struct Settings {
     pub subtitle_languages: String,
     pub provider: Provider,
     pub theme_dark: bool,
+    /// Also download torrents that contain no video (Ubuntu ISOs, software,
+    /// books). Off by default: this is a media downloader.
+    pub allow_any_file: bool,
 }
 
 impl Default for Settings {
@@ -234,6 +241,7 @@ impl Default for Settings {
             subtitle_languages: "es".to_string(),
             provider: Provider::Torbox,
             theme_dark: true,
+            allow_any_file: false,
         }
     }
 }
@@ -392,6 +400,18 @@ impl Db {
                 "la base de datos es más nueva que esta versión de la app (schema {current} > {SCHEMA_VERSION}); actualiza la app"
             )));
         }
+
+        // Columns added to `SETTINGS_COLUMNS` must also reach databases created
+        // by an earlier build, otherwise every new setting breaks an existing
+        // install ("no such column"). The loop is idempotent.
+        let tx = self.conn.transaction()?;
+        for (column, ddl) in SETTINGS_COLUMNS {
+            if !column_exists(&tx, "settings", column)? {
+                tx.execute_batch(&format!("ALTER TABLE settings ADD COLUMN {ddl}"))?;
+            }
+        }
+        tx.commit()?;
+
         Ok(())
     }
 
@@ -408,7 +428,7 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT destination_folder, movies_folder, series_folder,
                     auto_remove_completed, max_concurrent_downloads, subtitles_enabled,
-                    subtitle_languages, provider, theme_dark
+                    subtitle_languages, provider, theme_dark, allow_any_file
              FROM settings WHERE id = 1",
         )?;
         let settings = stmt
@@ -423,6 +443,7 @@ impl Db {
                     subtitle_languages: row.get(6)?,
                     provider: Provider::parse(&row.get::<_, String>(7)?),
                     theme_dark: row.get::<_, i64>(8)? != 0,
+                    allow_any_file: row.get::<_, i64>(9)? != 0,
                 })
             })
             .optional()?;
@@ -434,8 +455,8 @@ impl Db {
             "INSERT INTO settings (
                 id, destination_folder, movies_folder, series_folder,
                 auto_remove_completed, max_concurrent_downloads, subtitles_enabled,
-                subtitle_languages, provider, theme_dark, updated_at
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'))
+                subtitle_languages, provider, theme_dark, allow_any_file, updated_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now'))
              ON CONFLICT(id) DO UPDATE SET
                 destination_folder = excluded.destination_folder,
                 movies_folder = excluded.movies_folder,
@@ -446,6 +467,7 @@ impl Db {
                 subtitle_languages = excluded.subtitle_languages,
                 provider = excluded.provider,
                 theme_dark = excluded.theme_dark,
+                allow_any_file = excluded.allow_any_file,
                 updated_at = datetime('now')",
             params![
                 settings.destination_folder,
@@ -457,6 +479,7 @@ impl Db {
                 settings.subtitle_languages,
                 settings.provider.as_str(),
                 i64::from(settings.theme_dark),
+                i64::from(settings.allow_any_file),
             ],
         )?;
         Ok(())
@@ -863,15 +886,51 @@ mod tests {
         assert_eq!(defaults.max_concurrent_downloads, 3);
         assert!(defaults.subtitles_enabled);
         assert_eq!(defaults.provider, Provider::Torbox);
+        assert!(
+            !defaults.allow_any_file,
+            "media-only by default; the toggle opts into ISOs/software"
+        );
 
         let mut changed = defaults.clone();
         changed.movies_folder = r"H:\Movies".into();
         changed.max_concurrent_downloads = 5;
         changed.provider = Provider::Realdebrid;
+        changed.allow_any_file = true;
         db.save_settings(&changed).unwrap();
         assert_eq!(db.load_settings().unwrap(), changed);
     }
 
+    #[test]
+    fn new_settings_columns_reach_an_existing_database() {
+        // A database created by an earlier build has user_version = 1 and the old
+        // column set; opening it must add the new columns instead of failing with
+        // "no such column: allow_any_file".
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    destination_folder TEXT NOT NULL DEFAULT '',
+                    auto_remove_completed INTEGER NOT NULL DEFAULT 0,
+                    max_concurrent_downloads INTEGER NOT NULL DEFAULT 3,
+                    updated_at TEXT NOT NULL DEFAULT ''
+                 );
+                 INSERT INTO settings (id, destination_folder) VALUES (1, 'H:\\Old');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        let settings = db.load_settings().unwrap();
+        assert_eq!(
+            settings.destination_folder, r"H:\Old",
+            "existing values survive"
+        );
+        assert!(!settings.allow_any_file, "the new toggle defaults to off");
+    }
     #[test]
     fn slots_are_clamped() {
         let mut s = Settings {

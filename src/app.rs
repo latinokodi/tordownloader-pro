@@ -353,12 +353,13 @@ impl AppService {
             if status != row.status || info.bytes != row.bytes_total || resolved_name.is_some() {
                 let row_id = row.id;
                 let bytes = info.bytes;
+                let name_for_patch = resolved_name.clone();
                 self.db
                     .run(move |db| {
                         db.update_transfer(
                             row_id,
                             &TransferPatch {
-                                name: resolved_name,
+                                name: name_for_patch,
                                 status: Some(status),
                                 bytes_total: Some(bytes),
                                 ..Default::default()
@@ -382,7 +383,11 @@ impl AppService {
                     TransferStatus::Pending | TransferStatus::Queued | TransferStatus::Failed
                 );
                 if still_valid || row.status == TransferStatus::Downloading {
-                    if let Err(err) = self.prepare_download(&row, &info, &token).await {
+                    let display_name = resolved_name.clone().unwrap_or_else(|| row.name.clone());
+                    if let Err(err) = self
+                        .prepare_download(&row, &display_name, &info, &token)
+                        .await
+                    {
                         let message = err.to_string();
                         let row_id = row.id;
                         self.db
@@ -415,22 +420,34 @@ impl AppService {
     async fn prepare_download(
         &self,
         row: &Transfer,
+        display_name: &str,
         info: &TorrentInfo,
         token: &str,
     ) -> Result<()> {
         let provider = self.provider();
         let api = provider.as_provider();
 
-        let downloads = api.resolve_downloads(info, token).await?;
-        let chosen = choose_file(&downloads, row)
-            .ok_or_else(|| AppError::Validation("no hay ningún archivo de vídeo".to_string()))?;
-
+        // The toggle decides whether a torrent without video may be downloaded
+        // at all; the provider needs it to pick the files to resolve.
         let settings = self.settings().await;
+        let downloads = api
+            .resolve_downloads(info, token, settings.allow_any_file)
+            .await?;
+        let chosen = choose_file(&downloads, row).ok_or_else(|| {
+            AppError::Validation("el torrent no contiene ningún archivo descargable".to_string())
+        })?;
+
         let kind = MediaKind::from_type_str(&row.kind);
-        let parsed = layout::parse_release_name(&row.name);
-        let meta = self.tmdb.resolve(&parsed.title, kind).await.ok().flatten();
+        // Metadata is only meaningful for media: asking TMDB about an ISO gave
+        // folders like "El pendiente (1951)" for an Ubuntu image.
+        let meta = if !is_media_file(&chosen.file_name) {
+            None
+        } else {
+            let parsed = layout::parse_release_name(display_name);
+            self.tmdb.resolve(&parsed.title, kind).await.ok().flatten()
+        };
         let destination =
-            self.compute_destination(&settings, &row.name, kind, row.season, meta.as_ref())?;
+            self.compute_destination(&settings, display_name, kind, row.season, meta.as_ref())?;
 
         let file_name = layout::safe_segment(&sanitize_file_name(&chosen.file_name));
         let dest_dir = destination.root.join(&destination.folder);
@@ -574,14 +591,19 @@ impl AppService {
         let dest_dir = PathBuf::from(&root).join(&folder);
         let source = dest_dir.join(&file_name);
         let kind = MediaKind::from_type_str(&row.kind);
-        let parsed = layout::parse_release_name(&row.name);
-        let meta = self.tmdb.resolve(&parsed.title, kind).await.ok().flatten();
-
         let extension = Path::new(&file_name)
             .extension()
             .map(|e| e.to_string_lossy().to_string())
             .unwrap_or_else(|| "mkv".to_string());
 
+        // Metadata only makes sense for media: an ISO or an archive is renamed
+        // from its own release name, never through TMDB.
+        let meta = if is_media_file(&file_name) {
+            let parsed = layout::parse_release_name(&row.name);
+            self.tmdb.resolve(&parsed.title, kind).await.ok().flatten()
+        } else {
+            None
+        };
         let (new_name, _label) =
             layout::rename_template(&row.name, kind, meta.as_ref(), &extension);
         let target = dest_dir.join(&new_name);
@@ -844,6 +866,19 @@ pub fn choose_file<'a>(
         }
     }
     downloads.iter().max_by_key(|file| file.size)
+}
+
+/// True when the file is something a media library understands (and TMDB can
+/// describe). ISOs, archives and software are not.
+fn is_media_file(name: &str) -> bool {
+    let extension = Path::new(name)
+        .extension()
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        extension.as_str(),
+        "mkv" | "mp4" | "avi" | "m4v" | "mov" | "wmv" | "webm" | "mpg" | "mpeg" | "ts" | "flv"
+    )
 }
 
 /// Strip directory components and illegal characters from a provider file name.

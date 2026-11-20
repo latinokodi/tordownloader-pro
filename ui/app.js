@@ -699,6 +699,7 @@ function openSettings() {
       $('set-slots-value').textContent = String(s.max_concurrent_downloads ?? 3);
       $('set-auto-remove').checked = Boolean(s.auto_remove_completed);
       $('set-subs').checked = Boolean(s.subtitles_enabled);
+      $('set-any-file').checked = Boolean(s.allow_any_file);
       $('set-subs-lang').value = s.subtitle_languages ?? 'es';
       $('set-torbox').value = '';
       $('set-rd').value = '';
@@ -742,6 +743,7 @@ async function saveSettings(event) {
     max_concurrent_downloads: Number($('set-slots').value),
     auto_remove_completed: $('set-auto-remove').checked,
     subtitles_enabled: $('set-subs').checked,
+    allow_any_file: $('set-any-file').checked,
     subtitle_languages: $('set-subs-lang').value.trim() || 'es',
   };
   const optional = (value) => (value.length ? value : null);

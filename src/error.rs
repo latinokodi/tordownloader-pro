@@ -50,8 +50,8 @@ pub enum AppError {
     #[error("no hay carpeta de destino configurada (defínela en Ajustes)")]
     NoDestination,
 
-    /// The torrent/file does not contain a video we can download.
-    #[error("el torrent no tiene archivos de vídeo utilizables")]
+    /// The torrent/file reports no downloadable file at all.
+    #[error("el torrent no tiene archivos descargables")]
     NoVideoFile,
 
     /// Debrid accepted the transfer but has not resolved it yet.

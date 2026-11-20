@@ -506,6 +506,8 @@ impl DebridProvider for RealdebridClient {
         &self,
         info: &TorrentInfo,
         token: &str,
+        // Real-Debrid already returns a link per file, video or not.
+        _allow_any_file: bool,
     ) -> Result<Vec<DownloadFile>> {
         if info.links.is_empty() {
             return Err(AppError::Api {

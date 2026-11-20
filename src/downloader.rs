@@ -448,6 +448,18 @@ impl Downloader {
             });
         }
 
+        // A download that delivered nothing is never a success. With an unknown
+        // expected size there is no other completeness check, so an empty CDN
+        // body (expired link or an error page) used to finalize a 0-byte file
+        // and report the transfer as done.
+        if written == 0 {
+            return Ok(DownloadOutcome::Failed {
+                error: "el CDN no entregó ningún byte (enlace caducado o respuesta vacía); reintenta la transferencia"
+                    .to_string(),
+                bytes_on_disk: 0,
+            });
+        }
+
         if let Err(err) = finalize(&partial, &request.dest).await {
             return Ok(DownloadOutcome::Failed {
                 error: format!("no se pudo finalizar el archivo: {err}"),

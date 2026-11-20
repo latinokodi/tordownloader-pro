@@ -126,6 +126,24 @@ impl TorrentInfo {
         videos.sort_by(|a, b| b.size.cmp(&a.size));
         videos
     }
+
+    /// Files worth downloading: the videos when the torrent has any, otherwise
+    /// every file (ISOs, archives, books, software). Largest first.
+    ///
+    /// Torrents that are not video were previously rejected outright, which made
+    /// it impossible to download e.g. an Ubuntu ISO through the debrid path.
+    pub fn selectable_files(&self, allow_any_file: bool) -> Vec<&TorrentFile> {
+        let videos = self.video_files();
+        if !videos.is_empty() {
+            return videos;
+        }
+        if !allow_any_file {
+            return Vec::new();
+        }
+        let mut all: Vec<&TorrentFile> = self.files.iter().collect();
+        all.sort_by(|a, b| b.size.cmp(&a.size));
+        all
+    }
 }
 
 /// Result of adding a magnet/torrent.
@@ -174,8 +192,12 @@ pub trait DebridProvider: Send + Sync {
     async fn select_all_files(&self, id: &str, token: &str, info: &TorrentInfo) -> Result<()>;
 
     /// Resolve the CDN download list for a ready torrent.
-    async fn resolve_downloads(&self, info: &TorrentInfo, token: &str)
-    -> Result<Vec<DownloadFile>>;
+    async fn resolve_downloads(
+        &self,
+        info: &TorrentInfo,
+        token: &str,
+        allow_any_file: bool,
+    ) -> Result<Vec<DownloadFile>>;
 
     async fn delete_torrent(&self, id: &str, token: &str) -> Result<()>;
 
@@ -270,6 +292,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn non_video_torrents_need_the_toggle() {
+        let info = TorrentInfo {
+            id: "1".into(),
+            hash: None,
+            name: "ubuntu-24.04-live-server-amd64.iso".into(),
+            state: TorrentState::Completed,
+            progress: 100.0,
+            bytes: 3_000,
+            files: vec![
+                TorrentFile {
+                    id: "a".into(),
+                    path: "ubuntu.iso".into(),
+                    size: 2_600,
+                },
+                TorrentFile {
+                    id: "b".into(),
+                    path: "SHA256SUMS".into(),
+                    size: 2,
+                },
+            ],
+            links: Vec::new(),
+            filename: None,
+        };
+        assert!(
+            info.selectable_files(false).is_empty(),
+            "media-only mode must refuse an ISO torrent"
+        );
+        let selectable = info.selectable_files(true);
+        assert_eq!(selectable.len(), 2, "the toggle allows every file");
+        assert_eq!(selectable[0].path, "ubuntu.iso", "largest first");
+    }
     #[test]
     fn video_files_sorted_by_size_desc() {
         let info = TorrentInfo {

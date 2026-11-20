@@ -451,14 +451,15 @@ impl DebridProvider for TorboxClient {
         &self,
         info: &TorrentInfo,
         token: &str,
+        allow_any_file: bool,
     ) -> Result<Vec<DownloadFile>> {
-        let videos = info.video_files();
-        if videos.is_empty() {
+        let files = info.selectable_files(allow_any_file);
+        if files.is_empty() {
             return Err(AppError::NoVideoFile);
         }
 
-        let mut out = Vec::with_capacity(videos.len());
-        for file in videos {
+        let mut out = Vec::with_capacity(files.len());
+        for file in files {
             let mut last_error: Option<AppError> = None;
             for attempt in 1..=ATTEMPTS {
                 let request = self.client.get(self.url("/torrents/requestdl")).query(&[

@@ -29,6 +29,8 @@ enum Mode {
     NotFound,
     /// Sends the body slowly so cancellation can be observed.
     Slow,
+    /// Answers `200` with an empty body (expired link / CDN error page).
+    Empty,
 }
 
 struct Fixture {
@@ -95,7 +97,19 @@ fn serve(
         }
     }
 
+    if mode == Mode::Empty {
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(response.as_bytes())?;
+        stream.flush()?;
+        return Ok(());
+    }
+
+    if mode == Mode::Empty {
+        return Ok(());
+    }
+
     match mode {
+        Mode::Empty => {}
         Mode::NotFound => {
             stream.write_all(
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -190,6 +204,29 @@ fn partial_of(dest: &Path) -> PathBuf {
     let mut os = dest.to_path_buf().into_os_string();
     os.push(".part");
     PathBuf::from(os)
+}
+
+#[tokio::test]
+async fn an_empty_body_is_a_failure_not_a_zero_byte_file() {
+    let fixture = start_fixture(Mode::Empty);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("ubuntu.iso");
+    let downloader = downloader_for(&fixture);
+
+    // Unknown expected size (0) is what the debrid API reports for some files.
+    let request = DownloadRequest::new(url(&fixture), &dest, 0);
+    let outcome = downloader
+        .download(&request, &CancelFlag::new(), |_| {})
+        .await
+        .expect("download");
+
+    match outcome {
+        DownloadOutcome::Failed { error, .. } => {
+            assert!(error.contains("ningún byte"), "unexpected message: {error}");
+        }
+        other => panic!("empty body must fail, got {other:?}"),
+    }
+    assert!(!dest.exists(), "no 0-byte final file may be left behind");
 }
 
 #[tokio::test]
