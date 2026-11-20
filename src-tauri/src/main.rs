@@ -279,17 +279,26 @@ async fn add_magnet(
         season,
         episode,
     };
-    state
-        .service
-        .add(request)
-        .await
-        .map(|outcome| AddOutcomeDto {
-            transfer_id: outcome.transfer_id,
-            name: outcome.name,
-            duplicate: outcome.duplicate,
-            provider_label: outcome.provider.label().to_string(),
-        })
-        .map_err(bridge_error)
+    let outcome = state.service.add(request).await.map_err(bridge_error)?;
+
+    // Poll the provider right away so the new row does not sit at "pending"
+    // until some later UI tick: the queue only advances on a provider refresh.
+    {
+        let service = Arc::clone(&state.service);
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = service.refresh().await {
+                tracing::debug!(%error, "post-add refresh failed");
+            }
+        });
+    }
+
+    Ok(AddOutcomeDto {
+        transfer_id: outcome.transfer_id,
+        name: outcome.name,
+        duplicate: outcome.duplicate,
+        provider_label: outcome.provider.label().to_string(),
+    })
+    .map_err(bridge_error)
 }
 
 #[derive(Serialize)]

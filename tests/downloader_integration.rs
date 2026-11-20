@@ -193,6 +193,39 @@ fn partial_of(dest: &Path) -> PathBuf {
 }
 
 #[tokio::test]
+async fn creates_missing_destination_folders_before_writing() {
+    // The Jellyfin layout puts files in `Title (Year)/Season NN/`, which does not
+    // exist yet on a fresh library. Opening `<dest>.part` in that missing folder
+    // used to fail with "os error 3", leaving the transfer queued with an error.
+    let fixture = start_fixture(Mode::Range);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir
+        .path()
+        .join("Show Title (2024)")
+        .join("Season 01")
+        .join("episode.mkv");
+    assert!(
+        !dest.parent().unwrap().exists(),
+        "precondition: folder missing"
+    );
+
+    let downloader = downloader_for(&fixture);
+    let request = DownloadRequest::new(url(&fixture), &dest, fixture.body_len as u64);
+    let outcome = downloader
+        .download(&request, &CancelFlag::new(), |_| {})
+        .await
+        .expect("download");
+
+    assert_eq!(
+        outcome,
+        DownloadOutcome::Completed {
+            bytes: fixture.body_len as u64
+        }
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), body());
+}
+
+#[tokio::test]
 async fn fresh_download_writes_verified_file_and_cleans_partial() {
     let fixture = start_fixture(Mode::Range);
     let dir = tempfile::tempdir().unwrap();

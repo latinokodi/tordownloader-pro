@@ -191,6 +191,9 @@ pub struct NewTransfer {
 /// Partial update; `None` means "leave unchanged".
 #[derive(Debug, Default, Clone)]
 pub struct TransferPatch {
+    /// Provider-resolved display name (the placeholder is replaced once the
+    /// provider reports the real torrent name).
+    pub name: Option<String>,
     pub status: Option<TransferStatus>,
     pub bytes_total: Option<u64>,
     pub bytes_done: Option<u64>,
@@ -248,6 +251,32 @@ impl Settings {
     /// Clamp user input into a valid slot count.
     pub fn effective_slots(&self) -> usize {
         self.max_concurrent_downloads.clamp(1, 8) as usize
+    }
+
+    /// Library roots with a working default filled in.
+    ///
+    /// An unconfigured install must still download: a specific folder falls back
+    /// to the generic one, and the generic one falls back to
+    /// [`crate::paths::default_library_root`]. Without this, every transfer was
+    /// created and then failed at "no destination configured".
+    pub fn effective_roots(&self) -> crate::layout::LibraryRoots {
+        let default = crate::paths::default_library_root()
+            .to_string_lossy()
+            .to_string();
+        let pick = |specific: &str, generic: &str| -> String {
+            for candidate in [specific, generic] {
+                let value = candidate.trim();
+                if !value.is_empty() {
+                    return value.to_string();
+                }
+            }
+            default.clone()
+        };
+        crate::layout::LibraryRoots {
+            series_folder: pick(&self.series_folder, &self.destination_folder),
+            movies_folder: pick(&self.movies_folder, &self.destination_folder),
+            destination_folder: pick(&self.destination_folder, ""),
+        }
     }
 }
 
@@ -573,6 +602,7 @@ impl Db {
             values.push(Box::new(status.as_str().to_string()));
             sets.push("status = ?");
         }
+        set!(patch.name, "name", patch.name.clone());
         set!(
             patch.bytes_total,
             "bytes_total",
@@ -851,6 +881,41 @@ mod tests {
         assert_eq!(s.effective_slots(), 8);
         s.max_concurrent_downloads = 0;
         assert_eq!(s.effective_slots(), 1);
+    }
+
+    #[test]
+    fn effective_roots_fill_in_a_usable_default() {
+        let default = crate::paths::default_library_root()
+            .to_string_lossy()
+            .to_string();
+
+        // Fresh install: nothing configured, yet downloads must land somewhere.
+        let empty = Settings::default();
+        let roots = empty.effective_roots();
+        assert_eq!(roots.series_folder, default);
+        assert_eq!(roots.movies_folder, default);
+        assert_eq!(roots.destination_folder, default);
+
+        // A generic folder covers both kinds.
+        let generic = Settings {
+            destination_folder: r"H:\Media".into(),
+            ..Settings::default()
+        };
+        let roots = generic.effective_roots();
+        assert_eq!(roots.destination_folder, r"H:\Media");
+        assert_eq!(roots.series_folder, r"H:\Media");
+        assert_eq!(roots.movies_folder, r"H:\Media");
+
+        // Specific folders win over the generic one.
+        let specific = Settings {
+            destination_folder: r"H:\Media".into(),
+            series_folder: r"H:\Series".into(),
+            movies_folder: r"H:\Movies".into(),
+            ..Settings::default()
+        };
+        let roots = specific.effective_roots();
+        assert_eq!(roots.series_folder, r"H:\Series");
+        assert_eq!(roots.movies_folder, r"H:\Movies");
     }
 
     #[test]

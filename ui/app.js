@@ -452,10 +452,11 @@ function downloadCard(transfer) {
     ? `<button class="btn btn-warning btn-icon" data-action="cancel" data-id="${transfer.id}" title="Cancelar" aria-label="Cancelar">⏹</button>`
     : `<button class="btn btn-danger btn-icon" data-action="remove" data-id="${transfer.id}" title="Quitar" aria-label="Quitar">✕</button>`;
 
-  const retry =
-    transfer.status === 'failed'
-      ? `<button class="btn btn-accent btn-xs" data-action="retry" data-id="${transfer.id}">Reintentar</button>`
-      : '';
+  // Show retry whenever the provider/worker reported a problem, even if the row
+  // is back to "queued": otherwise a row with an error had no way to be retried.
+  const retry = transfer.error
+    ? `<button class="btn btn-accent btn-xs" data-action="retry" data-id="${transfer.id}">Reintentar</button>`
+    : '';
 
   const error = transfer.error
     ? `<div class="card-error">${escapeHtml(transfer.error)}</div>`
@@ -1023,9 +1024,18 @@ async function boot() {
     render();
     refreshCloudflarePending();
     if (state.appInfo.open_settings) openSettings();
-    setInterval(() => {
-      if (!state.preview) refreshTransfers();
-    }, 5000);
+    // The queue only advances when the provider is polled, so the periodic tick
+    // refreshes the debrid too (previously it only re-read the local table, and
+    // transfers stayed at "pending" until the user pressed Sincronizar).
+    setInterval(async () => {
+      if (state.preview) return;
+      try {
+        await call('refresh_now');
+      } catch (error) {
+        log(`Sincronización con el debrid: ${error.message}`, 'warn');
+      }
+      await refreshTransfers();
+    }, 8000);
     // Follow the user-driven Cloudflare window so the banner appears/disappears
     // with it (see `src-tauri/src/cloudflare.rs`).
     setInterval(refreshCloudflarePending, 2000);

@@ -318,6 +318,22 @@ impl Downloader {
                 + start_offset
         };
 
+        // The queue can start a transfer before anything created its folder (a
+        // fresh install, or the Jellyfin layout's `Title (Year)/` directory), and
+        // opening `<dest>.part` in a missing folder failed with "os error 3".
+        if let Some(parent) = partial.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(error) = tokio::fs::create_dir_all(parent).await
+        {
+            return Ok(DownloadOutcome::Failed {
+                error: format!(
+                    "no se pudo crear la carpeta de destino «{}»: {error}",
+                    parent.display()
+                ),
+                bytes_on_disk: start_offset,
+            });
+        }
+
         // Open the partial file for append (create when new).
         let mut file = match tokio::fs::OpenOptions::new()
             .create(true)

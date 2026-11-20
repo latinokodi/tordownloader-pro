@@ -203,6 +203,21 @@ impl AppService {
         }
     }
 
+    /// Name used for a transfer until the provider reports the real torrent name.
+    pub const PENDING_NAME: &str = "Pendiente…";
+
+    /// Replace the placeholder once the provider knows the torrent's name.
+    fn provider_name_override(stored: &str, provider: &str) -> Option<String> {
+        let provider = provider.trim();
+        if provider.is_empty() {
+            return None;
+        }
+        let stored = stored.trim();
+        let is_placeholder =
+            stored.is_empty() || stored == Self::PENDING_NAME || stored == "Pendiente...";
+        (is_placeholder && stored != provider).then(|| provider.to_string())
+    }
+
     /// Register a magnet / `.torrent` on the provider and in the database.
     pub async fn add(&self, request: AddRequest) -> Result<AddOutcome> {
         let provider = self.provider();
@@ -244,7 +259,7 @@ impl AppService {
         let name = added
             .name
             .clone()
-            .unwrap_or_else(|| "Pendiente…".to_string());
+            .unwrap_or_else(|| Self::PENDING_NAME.to_string());
 
         let new = NewTransfer {
             provider: provider_kind,
@@ -334,7 +349,8 @@ impl AppService {
                 _ => row.status,
             };
 
-            if status != row.status || info.bytes != row.bytes_total {
+            let resolved_name = Self::provider_name_override(&row.name, &info.name);
+            if status != row.status || info.bytes != row.bytes_total || resolved_name.is_some() {
                 let row_id = row.id;
                 let bytes = info.bytes;
                 self.db
@@ -342,6 +358,7 @@ impl AppService {
                         db.update_transfer(
                             row_id,
                             &TransferPatch {
+                                name: resolved_name,
                                 status: Some(status),
                                 bytes_total: Some(bytes),
                                 ..Default::default()
@@ -462,7 +479,7 @@ impl AppService {
         meta: Option<&CanonicalMeta>,
     ) -> Result<crate::error::Destination> {
         layout::compute_destination_with_meta(
-            &settings.roots(),
+            &settings.effective_roots(),
             torrent_name,
             kind,
             season_override,
@@ -749,6 +766,9 @@ impl AppService {
 
     /// Retry a failed transfer.
     pub async fn retry(&self, transfer_id: i64) -> Result<()> {
+        // The queue may no longer hold a job (after a cancel or an app restart),
+        // in which case `queue.retry` is a no-op — so reset the row and re-drive
+        // it through the provider poll, which re-enqueues the download.
         self.queue.retry(transfer_id)?;
         let _ = self
             .db
@@ -764,6 +784,10 @@ impl AppService {
             })
             .await;
         self.notify_transfers();
+
+        if let Err(error) = self.refresh().await {
+            tracing::debug!(%error, transfer = transfer_id, "retry refresh failed");
+        }
         Ok(())
     }
 
@@ -889,6 +913,27 @@ mod tests {
     use crate::db::Provider;
     use crate::debrid::DownloadFile;
 
+    #[test]
+    fn provider_name_replaces_the_placeholder_only() {
+        assert_eq!(
+            AppService::provider_name_override(AppService::PENDING_NAME, "Show.S01E01.1080p"),
+            Some("Show.S01E01.1080p".to_string())
+        );
+        assert_eq!(
+            AppService::provider_name_override("", "Show.S01E01.1080p"),
+            Some("Show.S01E01.1080p".to_string())
+        );
+        // A real name is never overwritten by a later provider report.
+        assert_eq!(
+            AppService::provider_name_override("Real.Name.1080p", "Other.Name.720p"),
+            None
+        );
+        // Nothing to resolve against.
+        assert_eq!(
+            AppService::provider_name_override(AppService::PENDING_NAME, "  "),
+            None
+        );
+    }
     fn transfer(season: Option<u32>, episode: Option<u32>) -> Transfer {
         Transfer {
             id: 1,
