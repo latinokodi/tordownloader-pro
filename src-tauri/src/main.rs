@@ -85,6 +85,8 @@ struct TransferDto {
     error: Option<String>,
     dest_folder: Option<String>,
     file_name: Option<String>,
+    /// The debrid's own state wording (`stalled (no seeds)`, `checking`, …).
+    provider_state: Option<String>,
     created_at: String,
 }
 
@@ -104,6 +106,7 @@ impl From<Transfer> for TransferDto {
             error: transfer.error,
             dest_folder: transfer.dest_folder,
             file_name: transfer.file_name,
+            provider_state: transfer.provider_state,
             created_at: transfer.created_at,
         }
     }
@@ -120,6 +123,8 @@ struct AddOutcomeDto {
     name: String,
     duplicate: bool,
     provider_label: String,
+    /// The debrid accepted the item into its waiting queue (no free slot).
+    queued: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +302,7 @@ async fn add_magnet(
         name: outcome.name,
         duplicate: outcome.duplicate,
         provider_label: outcome.provider.label().to_string(),
+        queued: outcome.queued,
     })
     .map_err(bridge_error)
 }

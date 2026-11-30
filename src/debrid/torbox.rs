@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    AddResult, BaseUrls, DebridProvider, DownloadFile, TorrentFile, TorrentInfo, TorrentState,
-    UserInfo, no_id_error,
+    AddResult, BaseUrls, DebridProvider, DownloadFile, QueuedDownload, TorrentFile, TorrentInfo,
+    TorrentState, UserInfo, no_id_error,
 };
 use crate::db::Provider;
 use crate::error::{AppError, Result};
@@ -197,6 +197,57 @@ impl TorboxClient {
             .await?;
         Ok(parse_items(&data))
     }
+
+    /// Downloads TorBox is holding until an active slot frees up.
+    ///
+    /// `/queued/getqueued` is separate from `/torrents/mylist`, so a magnet added
+    /// while every slot is busy is invisible to the poll loop unless it is read
+    /// here. Failures are non-fatal for the caller: an unavailable queue endpoint
+    /// must not break the main list.
+    pub async fn queued_downloads(&self, token: &str) -> Result<Vec<QueuedDownload>> {
+        let data: Value = self
+            .send(
+                self.client
+                    .get(self.url("/queued/getqueued"))
+                    .query(&[("type", "torrent")]),
+                Some(token),
+            )
+            .await?;
+        Ok(parse_queued(&data))
+    }
+}
+
+/// Parse the `data` array of `/queued/getqueued` into [`QueuedDownload`]s.
+pub(crate) fn parse_queued(data: &Value) -> Vec<QueuedDownload> {
+    let entries = match data {
+        Value::Array(entries) => entries.as_slice(),
+        Value::Object(_) => std::slice::from_ref(data),
+        _ => return Vec::new(),
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry
+                .get("id")
+                .or_else(|| entry.get("queued_id"))
+                .map(json_to_string)
+                .unwrap_or_default();
+            if id.is_empty() {
+                return None;
+            }
+            let hash = entry
+                .get("hash")
+                .and_then(Value::as_str)
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty());
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            Some(QueuedDownload { id, hash, name })
+        })
+        .collect()
 }
 
 /// Parse a `data` value that may be an array or a single object.
@@ -232,18 +283,25 @@ fn parse_item(value: &Value) -> Option<TorrentInfo> {
         .to_string();
 
     // state = download_state || download_status ||
-    //         (download_finished || download_present ? 'completed' : 'unknown')
+    //         (download_present ? 'completed' : download_finished ? 'uploading' : 'unknown')
+    //
+    // TorBox's own docs warn not to use `completed` as the completion signal: a
+    // torrent can report `download_finished: true` while `download_present` is
+    // still false (e.g. `uploading (no peers)`, with `files: null`). Only
+    // `download_present` means a CDN link can be requested, so the fallback (and
+    // the readiness override below) key off it.
+    let present = truthy(value.get("download_present"));
+    let finished = truthy(value.get("download_finished"));
     let state_raw = value
         .get("download_state")
         .and_then(Value::as_str)
         .or_else(|| value.get("download_status").and_then(Value::as_str))
         .map(str::to_string)
         .unwrap_or_else(|| {
-            let ready = ["download_finished", "download_present"]
-                .iter()
-                .any(|k| truthy(value.get(*k)));
-            if ready {
+            if present {
                 "completed".into()
+            } else if finished {
+                "uploading".into()
             } else {
                 "unknown".into()
             }
@@ -280,11 +338,22 @@ fn parse_item(value: &Value) -> Option<TorrentInfo> {
         })
         .unwrap_or_else(|| files.iter().map(|f: &TorrentFile| f.size).sum());
 
+    // `download_present` is the only signal that the files can actually be
+    // served: `uploading` alone can still be `present: false` with no file list.
+    let mut state = TorrentState::parse(&state_raw);
+    if present {
+        state = TorrentState::Completed;
+    } else if state.is_ready() {
+        // Reported finished/ready but the files are not on the CDN yet; keep it
+        // in a live state instead of failing "no downloadable files".
+        state = TorrentState::Pending;
+    }
+
     Some(TorrentInfo {
         id,
         hash,
         name,
-        state: TorrentState::parse(&state_raw),
+        state,
         progress,
         bytes,
         files,
@@ -506,15 +575,46 @@ impl DebridProvider for TorboxClient {
     }
 
     async fn delete_torrent(&self, id: &str, token: &str) -> Result<()> {
+        // The endpoint takes a JSON body: form-encoding answers `422
+        // "Input should be a valid dictionary or object"`, so a cancel used to
+        // leave the torrent (and its active slot) on the account.
+        let torrent_id: i64 = id
+            .parse()
+            .map_err(|_| AppError::Validation(format!("id de torrent TorBox inválido: {id}")))?;
         let _: Value = self
             .send(
                 self.client
                     .post(self.url("/torrents/controltorrent"))
-                    .form(&[("torrent_id", id), ("operation", "Delete")]),
+                    .json(&serde_json::json!({
+                        "torrent_id": torrent_id,
+                        "operation": "delete",
+                    })),
                 Some(token),
             )
             .await?;
         Ok(())
+    }
+
+    async fn delete_queued(&self, queued_id: &str, token: &str) -> Result<()> {
+        let queued_id: i64 = queued_id.parse().map_err(|_| {
+            AppError::Validation(format!("id de descarga en cola inválido: {queued_id}"))
+        })?;
+        let _: Value = self
+            .send(
+                self.client
+                    .post(self.url("/queued/controlqueued"))
+                    .json(&serde_json::json!({
+                        "queued_id": queued_id,
+                        "operation": "delete",
+                    })),
+                Some(token),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn list_queued(&self, token: &str) -> Result<Vec<QueuedDownload>> {
+        self.queued_downloads(token).await
     }
 
     async fn user_info(&self, token: &str) -> Result<UserInfo> {
@@ -553,6 +653,8 @@ mod tests {
             "name": "Show.S01.1080p",
             "download_state": "completed",
             "progress": 1,
+            "download_finished": true,
+            "download_present": true,
             "files": [
                 {"id": 7, "name": "Show/Show.S01E01.mkv", "size": 1500000000u64},
                 {"id": 8, "name": "Show/notes.txt", "size": 100u64}
@@ -581,11 +683,57 @@ mod tests {
         });
         let info = parse_item(&json).expect("item");
         assert_eq!(info.progress, 42.5);
-        assert!(info.state.is_ready(), "download_finished => completed");
-        assert_eq!(
-            info.name, "Pending...",
-            "missing name uses the original default"
+        assert!(
+            !info.state.is_ready(),
+            "finished without download_present is not downloadable"
         );
+    }
+
+    /// The reported torrent: finished and seeding but `download_present: false`
+    /// with `files: null`. It must not be treated as ready (no CDN link exists),
+    /// and it must not be an error either — it is still finishing.
+    #[test]
+    fn finished_but_not_present_is_not_ready() {
+        let json = serde_json::json!({
+            "id": 2002,
+            "hash": "AABBCCDDEEFF00112233445566778899AABBCCDD",
+            "name": "Example.Release.2026.1080p.WEB-DL.x264-GRP",
+            "download_state": "uploading (no peers)",
+            "download_finished": true,
+            "download_present": false,
+            "progress": 1,
+            "size": 1065942194u64,
+            "files": null
+        });
+        let info = parse_item(&json).expect("item");
+        assert!(
+            !info.state.is_ready(),
+            "download_present=false must never be ready"
+        );
+        assert!(
+            !info.state.is_terminal_error(),
+            "still finishing is not a terminal error"
+        );
+        assert_eq!(info.state, TorrentState::Pending);
+        assert!(info.files.is_empty());
+        assert_eq!(info.bytes, 1_065_942_194, "size comes from the record");
+        assert_eq!(info.progress, 100.0);
+    }
+
+    /// Only `download_present: true` unlocks the download, whatever the wording.
+    #[test]
+    fn download_present_marks_the_torrent_ready() {
+        let json = serde_json::json!({
+            "id": 1,
+            "download_state": "uploading (no peers)",
+            "download_finished": true,
+            "download_present": true,
+            "progress": 1,
+            "files": [{"id": 3, "name": "Show/e1.mkv", "size": 500u64}]
+        });
+        let info = parse_item(&json).expect("item");
+        assert!(info.state.is_ready());
+        assert_eq!(info.files.len(), 1);
     }
 
     #[test]

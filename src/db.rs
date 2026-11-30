@@ -52,6 +52,23 @@ const SETTINGS_COLUMNS: &[(&str, &str)] = &[
     ("updated_at", "updated_at TEXT NOT NULL DEFAULT ''"),
 ];
 
+/// Columns added to `transfers` after the first release. Applied idempotently on
+/// every open, exactly like [`SETTINGS_COLUMNS`], so an existing database gains
+/// them without a `user_version` bump.
+const TRANSFER_COLUMNS: &[(&str, &str)] = &[(
+    "provider_state",
+    // The provider's own wording ("stalled (no seeds)", "checking", …). Without
+    // it the UI cannot explain why a transfer is not moving.
+    "provider_state TEXT",
+)];
+
+/// True when `table` exists.
+fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    let mut stmt =
+        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
+    stmt.exists(params![table])
+}
+
 /// True when `table.column` exists (used to upgrade legacy databases).
 fn column_exists(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -171,6 +188,8 @@ pub struct Transfer {
     pub dest_root: Option<String>,
     pub dest_folder: Option<String>,
     pub file_name: Option<String>,
+    /// The provider's own state wording, e.g. `stalled (no seeds)`.
+    pub provider_state: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -208,6 +227,8 @@ pub struct TransferPatch {
     pub torrent_id: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
+    /// Provider state wording; `Some(None)` clears it.
+    pub provider_state: Option<Option<String>>,
 }
 
 /// Non-secret configuration.
@@ -373,6 +394,7 @@ impl Db {
                     dest_root TEXT,
                     dest_folder TEXT,
                     file_name TEXT,
+                    provider_state TEXT,
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
                     UNIQUE (provider, info_hash)
@@ -408,6 +430,13 @@ impl Db {
         for (column, ddl) in SETTINGS_COLUMNS {
             if !column_exists(&tx, "settings", column)? {
                 tx.execute_batch(&format!("ALTER TABLE settings ADD COLUMN {ddl}"))?;
+            }
+        }
+        for (column, ddl) in TRANSFER_COLUMNS {
+            // A database left at `user_version = 1` by an early build may not have
+            // the table at all; `ALTER TABLE` would fail and lock the app out.
+            if table_exists(&tx, "transfers")? && !column_exists(&tx, "transfers", column)? {
+                tx.execute_batch(&format!("ALTER TABLE transfers ADD COLUMN {ddl}"))?;
             }
         }
         tx.commit()?;
@@ -490,6 +519,10 @@ impl Db {
     /// Insert a transfer, returning the row id. Re-adding the same
     /// (provider, info_hash) updates the mutable fields instead of duplicating
     /// — this is what makes a re-run idempotent.
+    ///
+    /// A placeholder name (`Pendiente…`) or an empty `kind` never overwrites a
+    /// value already resolved from the provider: re-adding a tracked torrent used
+    /// to blank its real name back to the placeholder.
     pub fn upsert_transfer(&self, new: &NewTransfer) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO transfers (
@@ -498,8 +531,22 @@ impl Db {
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(provider, info_hash) DO UPDATE SET
                 torrent_id = COALESCE(excluded.torrent_id, transfers.torrent_id),
-                name = excluded.name,
-                kind = excluded.kind,
+                name = CASE
+                    WHEN excluded.name IS NULL OR excluded.name = '' THEN transfers.name
+                    WHEN excluded.name IN ('Pendiente…', 'Pendiente...')
+                         AND transfers.name NOT IN ('', 'Pendiente…', 'Pendiente...')
+                    THEN transfers.name
+                    ELSE excluded.name END,
+                kind = CASE WHEN excluded.kind = '' THEN transfers.kind ELSE excluded.kind END,
+                -- An explicit re-add re-arms a row that failed or was cancelled;
+                -- an active/queued/done row is never disturbed. Without this a
+                -- cancelled transfer could be added back and stay cancelled.
+                status = CASE
+                    WHEN transfers.status IN ('failed', 'cancelled') THEN excluded.status
+                    ELSE transfers.status END,
+                error = CASE
+                    WHEN transfers.status IN ('failed', 'cancelled') THEN NULL
+                    ELSE transfers.error END,
                 season = COALESCE(excluded.season, transfers.season),
                 episode = COALESCE(excluded.episode, transfers.episode),
                 bytes_total = CASE WHEN excluded.bytes_total > 0
@@ -530,6 +577,14 @@ impl Db {
             |row| row.get(0),
         )?;
         Ok(id)
+    }
+
+    /// Insert-or-update and return the stored row, so callers never report a name
+    /// the database did not actually keep.
+    pub fn upsert_transfer_row(&self, new: &NewTransfer) -> Result<Transfer> {
+        let id = self.upsert_transfer(new)?;
+        self.get_transfer(id)?
+            .ok_or_else(|| AppError::NotFound(format!("transferencia {id}")))
     }
 
     pub fn get_transfer(&self, id: i64) -> Result<Option<Transfer>> {
@@ -646,6 +701,10 @@ impl Db {
         set!(patch.torrent_id, "torrent_id", patch.torrent_id.clone());
         set!(patch.season, "season", patch.season.map(|v| v as i64));
         set!(patch.episode, "episode", patch.episode.map(|v| v as i64));
+        if let Some(state) = &patch.provider_state {
+            values.push(Box::new(state.clone()));
+            sets.push("provider_state = ?");
+        }
 
         if sets.is_empty() {
             return Ok(false);
@@ -690,7 +749,7 @@ impl Db {
 
 const TRANSFER_SELECT: &str = "SELECT id, provider, info_hash, torrent_id, name, kind, season,
      episode, status, bytes_total, bytes_done, error, dest_root, dest_folder, file_name,
-     created_at, updated_at FROM transfers";
+     provider_state, created_at, updated_at FROM transfers";
 
 /// Map one row; the extra `Result` layer carries the enum parse failure.
 fn map_transfer(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Transfer>> {
@@ -712,8 +771,9 @@ fn map_transfer(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Transfer>> {
         dest_root: row.get(12)?,
         dest_folder: row.get(13)?,
         file_name: row.get(14)?,
-        created_at: row.get(15)?,
-        updated_at: row.get(16)?,
+        provider_state: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
     };
     Ok(Ok(transfer))
 }
@@ -991,6 +1051,114 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].bytes_total, 2_000);
         assert_eq!(rows[0].name, "Show.S02E03.1080p");
+    }
+
+    /// Re-adding re-arms only a failed/cancelled row; an active one is untouched.
+    #[test]
+    fn re_adding_rearms_terminal_rows_only() {
+        let db = Db::open_in_memory().unwrap();
+
+        // Cancelled -> re-add puts it back in play and clears the error.
+        let cancelled = db.upsert_transfer(&new_transfer("c1", "Show.C1")).unwrap();
+        db.update_transfer(
+            cancelled,
+            &TransferPatch {
+                status: Some(TransferStatus::Cancelled),
+                error: Some(Some("cancelada por el usuario".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.upsert_transfer(&new_transfer("c1", "Show.C1")).unwrap();
+        let row = db.get_transfer(cancelled).unwrap().unwrap();
+        assert_eq!(
+            row.status,
+            new_transfer("c1", "Show.C1").status,
+            "re-add re-arms it"
+        );
+        assert_eq!(row.error, None, "the stale error is cleared");
+
+        // Failed -> re-add also re-arms.
+        let failed = db.upsert_transfer(&new_transfer("f1", "Show.F1")).unwrap();
+        db.update_transfer(
+            failed,
+            &TransferPatch {
+                status: Some(TransferStatus::Failed),
+                error: Some(Some("boom".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.upsert_transfer(&new_transfer("f1", "Show.F1")).unwrap();
+        assert_eq!(
+            db.get_transfer(failed).unwrap().unwrap().status,
+            new_transfer("f1", "Show.F1").status
+        );
+
+        // Done -> re-add must NOT restart a completed download.
+        let done = db.upsert_transfer(&new_transfer("d1", "Show.D1")).unwrap();
+        db.update_transfer(
+            done,
+            &TransferPatch {
+                status: Some(TransferStatus::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.upsert_transfer(&new_transfer("d1", "Show.D1")).unwrap();
+        assert_eq!(
+            db.get_transfer(done).unwrap().unwrap().status,
+            TransferStatus::Done,
+            "a finished download is never restarted"
+        );
+
+        // Downloading -> re-add must NOT disturb the active row.
+        let active = db.upsert_transfer(&new_transfer("a1", "Show.A1")).unwrap();
+        db.update_transfer(
+            active,
+            &TransferPatch {
+                status: Some(TransferStatus::Downloading),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.upsert_transfer(&new_transfer("a1", "Show.A1")).unwrap();
+        assert_eq!(
+            db.get_transfer(active).unwrap().unwrap().status,
+            TransferStatus::Downloading
+        );
+    }
+
+    /// Re-adding a tracked torrent passes the placeholder name; it must not blank
+    /// a name the provider already resolved.
+    #[test]
+    fn a_placeholder_never_overwrites_a_resolved_name() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .upsert_transfer(&new_transfer("abc", "Example.Release.2026.1080p"))
+            .unwrap();
+
+        db.upsert_transfer(&new_transfer("abc", "Pendiente…"))
+            .unwrap();
+        assert_eq!(
+            db.get_transfer(id).unwrap().unwrap().name,
+            "Example.Release.2026.1080p",
+            "the placeholder must not win"
+        );
+
+        // A real provider name still updates the row.
+        db.upsert_transfer(&new_transfer("abc", "Example.Release.2026.1080p"))
+            .unwrap();
+        assert_eq!(
+            db.get_transfer(id).unwrap().unwrap().name,
+            "Example.Release.2026.1080p"
+        );
+
+        // An empty kind (a bare magnet add) must not erase the stored one.
+        let mut queued = new_transfer("abc", "Example.Release.2026.1080p");
+        queued.kind = String::new();
+        db.upsert_transfer(&queued).unwrap();
+        assert_eq!(db.get_transfer(id).unwrap().unwrap().kind, "series");
     }
 
     #[test]

@@ -68,6 +68,10 @@ pub enum TorrentState {
     MagnetConversion,
     Pending,
     Downloading,
+    /// The provider is trying to download but has no seeds (`stalled (no seeds)`).
+    /// Not an error: it can recover when a seed appears, but the user deserves to
+    /// know why nothing is happening.
+    Stalled,
     /// Ready to download from the CDN.
     Completed,
     Error(String),
@@ -83,20 +87,89 @@ impl TorrentState {
         matches!(self, TorrentState::Error(_))
     }
 
+    /// Human wording for the provider's state, stored on the row so the UI can
+    /// say *why* a transfer is not moving.
+    pub fn raw_label(&self) -> String {
+        match self {
+            TorrentState::Completed => "completed".to_string(),
+            TorrentState::Downloading => "downloading".to_string(),
+            TorrentState::Stalled => "stalled (no seeds)".to_string(),
+            TorrentState::Pending => "waiting".to_string(),
+            TorrentState::WaitingFilesSelection => "waiting_files_selection".to_string(),
+            TorrentState::MagnetConversion => "magnet_conversion".to_string(),
+            TorrentState::Error(_) => "error".to_string(),
+            TorrentState::Unknown(raw) => raw.clone(),
+        }
+    }
+
     /// Parse a provider state string.
     ///
-    /// Ported comparisons: TorBox `completed|cached|finished`;
-    /// Real-Debrid `downloaded|finished`.
+    /// TorBox reports qBittorrent states verbatim (`checking`, `metaDL`,
+    /// `stalled (no seeds)`, …) plus its own terminal ones (`expired`,
+    /// `incomplete`, `reported missing`, `failed (uploading)`). Anything not
+    /// recognised used to fall through to [`TorrentState::Unknown`], which the
+    /// poll loop ignored — so a torrent that TorBox had already given up on sat
+    /// in the app at "pending" forever. The terminal states are therefore
+    /// mapped explicitly, with an actionable Spanish message.
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "completed" | "cached" | "finished" | "downloaded" => TorrentState::Completed,
+            "completed"
+            | "cached"
+            | "finished"
+            | "downloaded"
+            | "uploading"
+            | "uploading (no peers)" => TorrentState::Completed,
             "downloading" => TorrentState::Downloading,
-            "pending" | "queued" | "waiting" => TorrentState::Pending,
+            "stalled (no seeds)" | "stalled (no peers)" | "stalled" => TorrentState::Stalled,
+            "pending"
+            | "queued"
+            | "waiting"
+            | "paused"
+            | "metadl"
+            | "checking"
+            | "checkingresumedata"
+            | "checking resume data"
+            | "allocating" => TorrentState::Pending,
             "waiting_files_selection" => TorrentState::WaitingFilesSelection,
-            "magnet_conversion" | "magnet_error" => TorrentState::MagnetConversion,
-            "error" | "dead" | "virus" => TorrentState::Error(raw.to_string()),
+            "magnet_conversion" => TorrentState::MagnetConversion,
+            "expired"
+            | "incomplete"
+            | "reported missing"
+            | "missing"
+            | "failed"
+            | "failed (uploading)"
+            | "failed (processing)"
+            | "error"
+            | "dead"
+            | "virus"
+            | "magnet_error" => TorrentState::Error(terminal_state_message(raw)),
             other => TorrentState::Unknown(other.to_string()),
         }
+    }
+}
+
+/// Actionable explanation for a provider terminal state.
+fn terminal_state_message(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "expired" => {
+            "TorBox eliminó esta descarga por inactividad (30 días). Vuelve a añadirla.".to_string()
+        }
+        "incomplete" => {
+            "TorBox eliminó esta descarga: no progresó en 2 días, normalmente por falta de seeds."
+                .to_string()
+        }
+        "reported missing" | "missing" => {
+            "TorBox marcó esta descarga como corrupta o no disponible. Vuelve a añadirla."
+                .to_string()
+        }
+        "failed" | "failed (uploading)" | "failed (processing)" => {
+            "TorBox informa de que la descarga falló. Vuelve a añadirla.".to_string()
+        }
+        "magnet_error" => {
+            "TorBox no pudo leer el enlace magnet. Comprueba que el enlace esté completo."
+                .to_string()
+        }
+        other => format!("TorBox informa del estado «{other}»."),
     }
 }
 
@@ -144,6 +217,19 @@ impl TorrentInfo {
         all.sort_by(|a, b| b.size.cmp(&a.size));
         all
     }
+}
+
+/// A download waiting for a provider slot.
+///
+/// TorBox starts a torrent immediately only when the account has a free active
+/// slot; extras go to a separate *queued downloads* list and only move into
+/// `mylist` once a slot frees up. Without modelling this list, an accepted
+/// magnet looked like a failure ("Download already queued.") and never advanced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedDownload {
+    pub id: String,
+    pub hash: Option<String>,
+    pub name: String,
 }
 
 /// Result of adding a magnet/torrent.
@@ -205,6 +291,19 @@ pub trait DebridProvider: Send + Sync {
 
     /// Does the account already hold this info hash? (used for `DIFF_ISSUE`).
     async fn has_hash(&self, hash: &str, token: &str) -> Result<bool>;
+
+    /// Downloads waiting for a provider slot (TorBox queues overflow; Real-Debrid
+    /// does not, so its implementation is empty).
+    async fn list_queued(&self, token: &str) -> Result<Vec<QueuedDownload>> {
+        let _ = token;
+        Ok(Vec::new())
+    }
+
+    /// Remove a download that is still waiting in the provider's queue.
+    async fn delete_queued(&self, queued_id: &str, token: &str) -> Result<()> {
+        let _ = (queued_id, token);
+        Ok(())
+    }
 }
 
 /// Enum dispatch so the app can hold one provider value.
@@ -240,8 +339,10 @@ pub fn info_hash_from_magnet(magnet: &str) -> Option<String> {
         .map(|m| m.as_str().to_ascii_lowercase())
 }
 
-/// True when a provider error is TorBox's `DIFF_ISSUE` (hash already present
-/// with different files) — callers must verify with `has_hash` before failing.
+/// True when a provider error is TorBox's `DIFF_ISSUE` (the hash is already on
+/// the account, possibly waiting in its queue) — the caller resolves it to the
+/// existing item with [`DebridProvider::list_torrents`] / `list_queued` instead
+/// of failing the add.
 pub fn is_diff_issue(err: &AppError) -> bool {
     match err {
         AppError::Api { message, .. } => {
@@ -290,6 +391,109 @@ mod tests {
             TorrentState::parse("something_new"),
             TorrentState::Unknown("something_new".into())
         );
+    }
+
+    /// TorBox reports its own terminal states; falling through to `Unknown` made
+    /// the poll loop ignore them, so dead torrents sat at "pending" forever.
+    #[test]
+    fn torbox_terminal_states_are_errors_with_an_actionable_message() {
+        for raw in [
+            "expired",
+            "incomplete",
+            "reported missing",
+            "failed (uploading)",
+            "failed (processing)",
+        ] {
+            let state = TorrentState::parse(raw);
+            assert!(
+                state.is_terminal_error(),
+                "{raw} must be terminal, got {state:?}"
+            );
+            let TorrentState::Error(message) = state else {
+                unreachable!()
+            };
+            assert!(
+                message.to_lowercase().contains("torbox"),
+                "the message must name the provider: {message}"
+            );
+            assert_ne!(message, raw, "the raw label alone is not actionable");
+        }
+    }
+
+    /// qBittorrent-liveness states must not be mistaken for errors: a stalled
+    /// torrent can recover, and it must say so instead of looking dead.
+    #[test]
+    fn torbox_progress_states_map_to_a_live_state() {
+        assert_eq!(
+            TorrentState::parse("stalled (no seeds)"),
+            TorrentState::Stalled
+        );
+        for pending in [
+            "checking",
+            "checkingResumeData",
+            "metaDL",
+            "paused",
+            "queued",
+        ] {
+            assert_eq!(
+                TorrentState::parse(pending),
+                TorrentState::Pending,
+                "{pending}"
+            );
+        }
+        assert_eq!(
+            TorrentState::parse("downloading"),
+            TorrentState::Downloading
+        );
+        assert!(!TorrentState::parse("stalled (no seeds)").is_terminal_error());
+    }
+
+    /// `cached`/`uploading` are how TorBox reports a finished torrent; they must
+    /// stay ready to download.
+    #[test]
+    fn torbox_finished_states_are_ready() {
+        for ready in ["cached", "uploading", "uploading (no peers)"] {
+            assert!(
+                TorrentState::parse(ready).is_ready(),
+                "{ready} must be ready to download"
+            );
+        }
+    }
+
+    #[test]
+    fn state_labels_are_stored_for_the_ui() {
+        assert_eq!(TorrentState::Stalled.raw_label(), "stalled (no seeds)");
+        assert_eq!(
+            TorrentState::Unknown("weird".into()).raw_label(),
+            "weird",
+            "an unknown state keeps the provider's wording"
+        );
+    }
+
+    #[test]
+    fn queued_downloads_are_parsed_from_the_torbox_payload() {
+        let payload = serde_json::json!([
+            {
+                "id": 1001,
+                "hash": "AABBCCDDEEFF00112233445566778899AABBCCDD",
+                "name": "Example.Release.2026.1080p.WEB-DL.x264-GRP",
+                "type": "torrent"
+            },
+            {"id": 1, "name": "sin hash"},
+            {"hash": "aabbcc"}
+        ]);
+        let queued = torbox::parse_queued(&payload);
+        assert_eq!(queued.len(), 2, "the entry without an id is dropped");
+        assert_eq!(queued[0].id, "1001");
+        assert_eq!(
+            queued[0].hash.as_deref(),
+            Some("aabbccddeeff00112233445566778899aabbccdd"),
+            "the hash is lowercased"
+        );
+        assert!(queued[0].name.contains("Release"));
+        assert_eq!(queued[1].id, "1", "name-only entries are kept");
+        assert_eq!(queued[1].hash, None, "a hashless entry has no hash");
+        assert!(torbox::parse_queued(&serde_json::json!(null)).is_empty());
     }
 
     #[test]

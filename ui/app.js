@@ -75,6 +75,15 @@ function toast(message, type = 'success') {
   toastTimer = setTimeout(() => node.classList.remove('visible'), 3200);
 }
 
+/** One sentence describing an add, distinguishing the three real outcomes. */
+function addToastMessage(outcome) {
+  if (outcome.duplicate) return `«${outcome.name}» ya estaba en la lista`;
+  if (outcome.queued) {
+    return `«${outcome.name}» esperaba en la cola del debrid — seguimiento recuperado`;
+  }
+  return `Añadido: ${outcome.name} (${outcome.provider_label})`;
+}
+
 async function call(command, args = {}) {
   try {
     return await invoke(command, args);
@@ -193,6 +202,24 @@ const STATUS = {
   failed: { label: 'Fallida', cls: 'status-failed' },
   cancelled: { label: 'Cancelada', cls: 'status-idle' },
 };
+
+/** Human explanation for the debrid's own state wording. */
+function providerStateLabel(raw) {
+  if (!raw) return '';
+  const value = String(raw).trim().toLowerCase();
+  if (value === 'stalled (no seeds)' || value === 'stalled (no peers)') {
+    return 'Sin seeds: el debrid no encuentra de dónde descargar';
+  }
+  if (value === 'checking' || value === 'checkingresumedata') {
+    return 'Comprobando archivos en el debrid';
+  }
+  if (value === 'metadl') return 'Obteniendo metadatos del torrent';
+  if (value === 'waiting in the debrid queue') {
+    return 'En la cola del debrid: empezará cuando se libere una ranura';
+  }
+  if (value === 'downloading') return 'El debrid está descargando el torrent';
+  return value;
+}
 
 const isActive = (transfer) =>
   ['queued', 'pending', 'downloading'].includes(transfer.status);
@@ -375,12 +402,7 @@ function renderSearch(content) {
           season: null,
           episode: null,
         });
-        toast(
-          outcome.duplicate
-            ? `«${outcome.name}» ya estaba en la lista`
-            : `Añadido: ${outcome.name} (${outcome.provider_label})`,
-          'success',
-        );
+        toast(addToastMessage(outcome), outcome.queued || outcome.duplicate ? 'warn' : 'success');
         await refreshTransfers();
       } catch (error) {
         toast(`No se pudo añadir: ${error.message}`, 'error');
@@ -462,6 +484,13 @@ function downloadCard(transfer) {
     ? `<div class="card-error">${escapeHtml(transfer.error)}</div>`
     : '';
 
+  // Why nothing is moving: the debrid's own state, spelled out. Without this a
+  // stalled torrent just sat at "Esperando al debrid" with no explanation.
+  const providerNote =
+    !transfer.error && transfer.provider_state
+      ? `<div class="card-note">${escapeHtml(providerStateLabel(transfer.provider_state))}</div>`
+      : '';
+
   const episodeTag =
     transfer.season && transfer.episode
       ? `<span>T${String(transfer.season).padStart(2, '0')}E${String(transfer.episode).padStart(2, '0')}</span>`
@@ -488,6 +517,7 @@ function downloadCard(transfer) {
         <div><span class="label">Local</span><span class="value truncate" title="${escapeHtml(transfer.file_name ?? '')}">${escapeHtml(progressLabel)}</span></div>
       </div>
       ${error}
+      ${providerNote}
     </article>`;
 }
 
@@ -973,12 +1003,7 @@ $('magnet-bar').addEventListener('submit', async (event) => {
   try {
     const outcome = await call('add_magnet', { magnet, kind: '', season: null, episode: null });
     input.value = '';
-    toast(
-      outcome.duplicate
-        ? `«${outcome.name}» ya estaba en la lista`
-        : `Añadido: ${outcome.name} (${outcome.provider_label})`,
-      'success',
-    );
+    toast(addToastMessage(outcome), outcome.queued || outcome.duplicate ? 'warn' : 'success');
     await refreshTransfers();
   } catch (error) {
     toast(`No se pudo añadir: ${error.message}`, 'error');

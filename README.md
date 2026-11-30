@@ -141,6 +141,9 @@ Detalles en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y seguridad en
 | `link.exe not found` | falta el workload C++ de Visual Studio Build Tools. |
 | La app abre sin fuentes/idioma raro | el binario embebe las fuentes; si ves cuadros, reporta la versión de Windows. |
 | "no hay token de TorBox configurado" | Ajustes → «Vincular cuenta» (o token manual en «Avanzado») y pulsa «Guardar». |
+| «No se pudo añadir: … DIFF_ISSUE / Download already queued» | ya no ocurre: volver a añadir un magnet que el debrid ya tiene lo reconoce y lo sigue. Si aparece con otro texto, el magnet está mal formado. |
+| Una transferencia se queda en «Esperando al debrid» | debajo de la tarjeta aparece el motivo real que informa el debrid (`Sin seeds`, `Comprobando archivos`, `En la cola del debrid`). «Sin seeds» solo se resuelve esperando o buscando otro release. |
+| Las descargas nuevas no empiezan y el debrid dice que no hay ranuras | el plan limita las descargas **activas** simultáneas; «Quitar» una transferencia sin terminar ahora también la borra del debrid y libera su ranura. |
 
 ## Licencia
 

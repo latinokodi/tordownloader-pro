@@ -366,6 +366,11 @@ body::after {
   color: var(--danger); border: 1px solid rgba(255, 42, 42, 0.4);
   background: rgba(255, 42, 42, 0.06); padding: 8px;
 }
+.card-note {
+  font-family: var(--font-mono); font-size: 11px; text-transform: uppercase;
+  color: var(--text-muted); border: 1px solid var(--border-color);
+  background: var(--bg-deep); padding: 8px;
+}
 
 /* ─── Discover view (poster grid) ─── */
 .discover-form { display: flex; gap: 16px; margin-bottom: 24px; }

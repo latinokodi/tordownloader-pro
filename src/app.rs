@@ -15,7 +15,7 @@ use crate::cache::{SessionCache, resolution_key};
 use crate::db::{
     DbHandle, NewTransfer, Provider, Settings, Transfer, TransferPatch, TransferStatus,
 };
-use crate::debrid::{AddResult, BaseUrls, DebridClient, TorrentInfo, TorrentState};
+use crate::debrid::{AddResult, BaseUrls, DebridClient, DebridProvider, TorrentInfo, TorrentState};
 use crate::downloader::Downloader;
 use crate::error::{AppError, Result};
 use crate::http::build_client;
@@ -25,6 +25,9 @@ use crate::sources::SearchResult;
 use crate::subtitles::SubtitleClient;
 use crate::tmdb::TmdbClient;
 use crate::worker::{self, DownloadJob, QueueConfig, QueueEvent, QueueHandle, RealEngine};
+
+/// Provider state label for an item waiting in the provider's own queue.
+pub const QUEUED_STATE: &str = "waiting in the debrid queue";
 
 /// What to add.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +54,9 @@ pub struct AddOutcome {
     /// True when the same (provider, hash/id) was already tracked.
     pub duplicate: bool,
     pub provider: Provider,
+    /// True when the provider accepted the item into its own waiting queue
+    /// instead of starting it (only possible when the add hit `DIFF_ISSUE`).
+    pub queued: bool,
 }
 
 /// Episodes already on disk / already queued for a season.
@@ -79,6 +85,49 @@ pub struct AppService {
 pub enum ServiceEvent {
     TransfersChanged,
     Log(String),
+}
+
+/// Where an already-present item lives on the provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Resolved {
+    /// A real torrent (has an id usable by `/torrents/mylist`).
+    Torrent(AddResult),
+    /// Still waiting in the provider's queue: no torrent id exists yet.
+    Queued(AddResult),
+}
+
+/// Match an info hash against the provider's lists.
+///
+/// Active torrents win over queued items: once TorBox starts a download the
+/// torrent row is the one that can be driven. `queued` is only consulted when the
+/// hash is not among the torrents.
+fn pick_existing(
+    torrents: &[TorrentInfo],
+    queued: &[crate::debrid::QueuedDownload],
+    hash: &str,
+) -> Option<Resolved> {
+    if let Some(torrent) = torrents
+        .iter()
+        .find(|info| info.hash.as_deref() == Some(hash))
+    {
+        return Some(Resolved::Torrent(AddResult {
+            id: torrent.id.clone(),
+            hash: torrent.hash.clone(),
+            name: Some(torrent.name.clone()),
+            already_existed: true,
+        }));
+    }
+    queued
+        .iter()
+        .find(|item| item.hash.as_deref() == Some(hash))
+        .map(|item| {
+            Resolved::Queued(AddResult {
+                id: item.id.clone(),
+                hash: item.hash.clone(),
+                name: Some(item.name.clone()),
+                already_existed: true,
+            })
+        })
 }
 
 impl AppService {
@@ -225,14 +274,46 @@ impl AppService {
         let api = provider.as_provider();
         let token = self.require_token(provider_kind)?;
 
-        let added: AddResult = match &request.target {
+        let requested_hash = match &request.target {
             AddTarget::Magnet(magnet) => {
                 if !magnet.starts_with("magnet:") {
                     return Err(AppError::Validation(
                         "el enlace no es un magnet válido".to_string(),
                     ));
                 }
-                api.add_magnet(magnet, &token).await?
+                crate::debrid::info_hash_from_magnet(magnet)
+            }
+            AddTarget::TorrentFile(_) => None,
+        };
+
+        // True when the provider rejected the add because the item is already on
+        // the account, waiting in its queue: there is no torrent id yet, only a
+        // queued-download id, which must never be stored as one.
+        let mut pending_queued = false;
+
+        let added: AddResult = match &request.target {
+            AddTarget::Magnet(magnet) => {
+                match api.add_magnet(magnet, &token).await {
+                    Ok(added) => added,
+                    Err(err) if crate::debrid::is_diff_issue(&err) => {
+                        // TorBox answers `400 DIFF_ISSUE / "Download already
+                        // queued."` when the hash is already on the account,
+                        // either as an active torrent or waiting in the queue.
+                        // That is the normal outcome of a re-add, not a failure.
+                        match self
+                            .resolve_existing(api, requested_hash.as_deref(), &token)
+                            .await
+                        {
+                            Some(Resolved::Torrent(added)) => added,
+                            Some(Resolved::Queued(added)) => {
+                                pending_queued = true;
+                                added
+                            }
+                            None => return Err(err),
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
             }
             AddTarget::TorrentFile(path) => api.add_torrent_file(path, &token).await?,
         };
@@ -242,10 +323,7 @@ impl AppService {
         let hash = added
             .hash
             .clone()
-            .or_else(|| match &request.target {
-                AddTarget::Magnet(magnet) => crate::debrid::info_hash_from_magnet(magnet),
-                AddTarget::TorrentFile(_) => None,
-            })
+            .or(requested_hash)
             .unwrap_or_else(|| format!("id:{}", added.id));
 
         let existing = self
@@ -264,7 +342,9 @@ impl AppService {
         let new = NewTransfer {
             provider: provider_kind,
             info_hash: hash,
-            torrent_id: Some(added.id.clone()),
+            // A queued download has an id in a different namespace; storing it as
+            // `torrent_id` would make the poll look up the wrong object forever.
+            torrent_id: (!pending_queued).then(|| added.id.clone()),
             name: name.clone(),
             kind: request.kind.clone(),
             season: request.season,
@@ -278,12 +358,43 @@ impl AppService {
         let transfer_id = self.db.run(move |db| db.upsert_transfer(&new)).await?;
         self.notify_transfers();
 
+        // Report the name the row actually carries: on a re-add the stored one
+        // wins over a fresh placeholder.
+        let stored = self
+            .db
+            .run(move |db| db.get_transfer(transfer_id))
+            .await?
+            .map(|row| row.name)
+            .unwrap_or(name);
+
         Ok(AddOutcome {
             transfer_id,
-            name,
+            name: stored,
             duplicate: existing.is_some(),
             provider: provider_kind,
+            queued: pending_queued,
         })
+    }
+
+    /// Find the provider item that a rejected add refers to.
+    ///
+    /// A `DIFF_ISSUE` says "this item is already known here", so it is looked up
+    /// among the active torrents and then among the downloads waiting in the
+    /// provider's queue. `None` means the rejection was about something else and
+    /// must be surfaced as the real error.
+    async fn resolve_existing(
+        &self,
+        api: &dyn DebridProvider,
+        hash: Option<&str>,
+        token: &str,
+    ) -> Option<Resolved> {
+        let hash = hash?;
+        let torrents = api.list_torrents(token).await.unwrap_or_default();
+        if let Some(found) = pick_existing(&torrents, &[], hash) {
+            return Some(found);
+        }
+        let queued = api.list_queued(token).await.unwrap_or_default();
+        pick_existing(&torrents, &queued, hash).filter(|found| matches!(found, Resolved::Queued(_)))
     }
 
     /// Poll the provider once and advance every tracked transfer.
@@ -297,6 +408,7 @@ impl AppService {
 
         let remote = api.list_torrents(&token).await?;
         let mut changed = 0;
+        let mut seen_rows: Vec<i64> = Vec::new();
 
         for info in remote {
             let info_clone = info.clone();
@@ -314,6 +426,11 @@ impl AppService {
 
             // The worker never creates rows for torrents the user did not add.
             let Some(row) = row else { continue };
+            seen_rows.push(row.id);
+
+            // Remember the provider's own wording: it is the only way to explain
+            // "nothing is happening" (e.g. `stalled (no seeds)`).
+            let state_label = info.state.raw_label();
 
             let status = match &info.state {
                 TorrentState::Completed
@@ -329,6 +446,11 @@ impl AppService {
                 TorrentState::WaitingFilesSelection | TorrentState::MagnetConversion => {
                     TransferStatus::Pending
                 }
+                // Stalled/unknown are *not* failures: the provider may still
+                // recover. The row stays pending and the state label explains it.
+                TorrentState::Stalled | TorrentState::Pending | TorrentState::Unknown(_) => {
+                    keep_pending(row.status)
+                }
                 TorrentState::Error(message) => {
                     let message = message.clone();
                     self.db
@@ -338,6 +460,7 @@ impl AppService {
                                 &TransferPatch {
                                     status: Some(TransferStatus::Failed),
                                     error: Some(Some(message)),
+                                    provider_state: Some(Some("error".to_string())),
                                     ..Default::default()
                                 },
                             )
@@ -346,11 +469,18 @@ impl AppService {
                     changed += 1;
                     continue;
                 }
-                _ => row.status,
             };
 
             let resolved_name = Self::provider_name_override(&row.name, &info.name);
-            if status != row.status || info.bytes != row.bytes_total || resolved_name.is_some() {
+            // Adopt the torrent id when the row was created from a queued item.
+            let torrent_id =
+                (row.torrent_id.as_deref() != Some(info.id.as_str())).then(|| info.id.clone());
+            if status != row.status
+                || info.bytes != row.bytes_total
+                || resolved_name.is_some()
+                || torrent_id.is_some()
+                || row.provider_state.as_deref() != Some(state_label.as_str())
+            {
                 let row_id = row.id;
                 let bytes = info.bytes;
                 let name_for_patch = resolved_name.clone();
@@ -362,12 +492,34 @@ impl AppService {
                                 name: name_for_patch,
                                 status: Some(status),
                                 bytes_total: Some(bytes),
+                                torrent_id,
+                                provider_state: Some(Some(state_label)),
                                 ..Default::default()
                             },
                         )
                     })
                     .await?;
                 changed += 1;
+            }
+
+            // A ready torrent with no file list yet cannot be resolved: asking for
+            // links would fail the row with "no downloadable files". Wait instead.
+            if info.state.is_ready() && info.files.is_empty() {
+                let row_id = row.id;
+                self.db
+                    .run(move |db| {
+                        db.update_transfer(
+                            row_id,
+                            &TransferPatch {
+                                status: Some(TransferStatus::Pending),
+                                provider_state: Some(Some("preparing files".to_string())),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .await?;
+                changed += 1;
+                continue;
             }
 
             if info.state.is_ready() {
@@ -407,6 +559,43 @@ impl AppService {
                         changed += 1;
                     }
                 }
+            }
+        }
+
+        // TorBox holds the overflow in a *separate* queue: a torrent added while
+        // every active slot is busy never appears in `mylist`, so without this
+        // pass it looked like the add had silently failed.
+        if let Ok(queued) = api.list_queued(&token).await
+            && !queued.is_empty()
+        {
+            let ids = self
+                .db
+                .run(|db| db.list_transfers())
+                .await?
+                .into_iter()
+                .filter(|row| row.provider == provider_kind)
+                .filter(|row| !seen_rows.contains(&row.id))
+                .filter(|row| {
+                    queued
+                        .iter()
+                        .any(|item| item.hash.as_deref() == Some(row.info_hash.as_str()))
+                })
+                .map(|row| row.id)
+                .collect::<Vec<_>>();
+            for row_id in ids {
+                self.db
+                    .run(move |db| {
+                        db.update_transfer(
+                            row_id,
+                            &TransferPatch {
+                                status: Some(TransferStatus::Pending),
+                                provider_state: Some(Some(QUEUED_STATE.to_string())),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .await?;
+                changed += 1;
             }
         }
 
@@ -760,15 +949,20 @@ impl AppService {
         self.queue.cancel(transfer_id)?;
         let provider = self.provider();
         let provider_kind = provider.provider();
+        let api = provider.as_provider();
         let row = self.db.run(move |db| db.get_transfer(transfer_id)).await?;
         if let Some(row) = row
-            && let Some(torrent_id) = row.torrent_id.clone()
             && let Ok(token) = self.require_token(provider_kind)
         {
-            let _ = provider
-                .as_provider()
-                .delete_torrent(&torrent_id, &token)
-                .await;
+            // The row's id is a torrent id once TorBox started the download and a
+            // queued-download id while it waits for a slot; deleting the wrong one
+            // leaves the item (and its slot) on the account forever.
+            if let Some(torrent_id) = row.torrent_id.clone() {
+                let _ = api.delete_torrent(&torrent_id, &token).await;
+            }
+            if let Some(queued) = self.queued_id_for(api, &row, &token).await {
+                let _ = api.delete_queued(&queued, &token).await;
+            }
         }
         let _ = self
             .db
@@ -786,6 +980,21 @@ impl AppService {
         Ok(())
     }
 
+    /// Provider queue id for a row, when the item is still waiting for a slot.
+    async fn queued_id_for(
+        &self,
+        api: &dyn DebridProvider,
+        row: &Transfer,
+        token: &str,
+    ) -> Option<String> {
+        api.list_queued(token)
+            .await
+            .ok()?
+            .into_iter()
+            .find(|item| item.hash.as_deref() == Some(row.info_hash.as_str()))
+            .map(|item| item.id)
+    }
+
     /// Retry a failed transfer.
     pub async fn retry(&self, transfer_id: i64) -> Result<()> {
         // The queue may no longer hold a job (after a cancel or an app restart),
@@ -800,6 +1009,7 @@ impl AppService {
                     &TransferPatch {
                         status: Some(TransferStatus::Queued),
                         error: Some(None),
+                        provider_state: Some(None),
                         ..Default::default()
                     },
                 )
@@ -813,9 +1023,32 @@ impl AppService {
         Ok(())
     }
 
-    /// Remove a finished/cancelled transfer from the list.
+    /// Remove a transfer from the list.
+    ///
+    /// A row that never finished is also removed from the provider: otherwise the
+    /// torrent keeps occupying one of the account's few active slots while the app
+    /// no longer shows it, which eventually blocks every new download. A finished
+    /// row is left on the provider so its cached files can be fetched again.
     pub async fn remove(&self, transfer_id: i64) -> Result<()> {
         self.queue.cancel(transfer_id)?;
+
+        let provider = self.provider();
+        let provider_kind = provider.provider();
+        let api = provider.as_provider();
+        let row = self.db.run(move |db| db.get_transfer(transfer_id)).await?;
+
+        if let Some(row) = row
+            && !matches!(row.status, TransferStatus::Done)
+            && let Ok(token) = self.require_token(provider_kind)
+        {
+            if let Some(torrent_id) = row.torrent_id.clone() {
+                let _ = api.delete_torrent(&torrent_id, &token).await;
+            }
+            if let Some(queued) = self.queued_id_for(api, &row, &token).await {
+                let _ = api.delete_queued(&queued, &token).await;
+            }
+        }
+
         let _ = self
             .db
             .run(move |db| db.delete_transfer(transfer_id))
@@ -836,6 +1069,18 @@ impl AppService {
 
     pub fn http(&self) -> &reqwest::Client {
         &self.http
+    }
+}
+
+/// Local status for a row that is waiting on the provider: never resurrect a
+/// finished row, and never downgrade one that is already downloading.
+fn keep_pending(current: TransferStatus) -> TransferStatus {
+    match current {
+        TransferStatus::Done
+        | TransferStatus::Cancelled
+        | TransferStatus::Downloading
+        | TransferStatus::Failed => current,
+        TransferStatus::Pending | TransferStatus::Queued => TransferStatus::Pending,
     }
 }
 
@@ -948,6 +1193,83 @@ mod tests {
     use crate::db::Provider;
     use crate::debrid::DownloadFile;
 
+    /// A finished row must never be revived by a later provider report, and a row
+    /// that is already downloading must not be pushed back to pending.
+    #[test]
+    fn waiting_states_never_resurrect_or_downgrade_a_row() {
+        for keep in [
+            TransferStatus::Done,
+            TransferStatus::Cancelled,
+            TransferStatus::Downloading,
+            TransferStatus::Failed,
+        ] {
+            assert_eq!(keep_pending(keep), keep, "{keep:?} must be preserved");
+        }
+        assert_eq!(
+            keep_pending(TransferStatus::Queued),
+            TransferStatus::Pending
+        );
+        assert_eq!(
+            keep_pending(TransferStatus::Pending),
+            TransferStatus::Pending
+        );
+    }
+
+    /// The exact DIFF_ISSUE case reported: the hash is not among the torrents but
+    /// is waiting in TorBox's queue, so the add must resolve to the queued item
+    /// (a torrent id would be wrong there).
+    #[test]
+    fn a_queued_hash_resolves_to_the_queued_item() {
+        let queued = vec![crate::debrid::QueuedDownload {
+            id: "1001".into(),
+            hash: Some("aabbccddeeff00112233445566778899aabbccdd".into()),
+            name: "Example.Release.2026.1080p.WEB-DL.x264-GRP".into(),
+        }];
+        let found = pick_existing(&[], &queued, "aabbccddeeff00112233445566778899aabbccdd")
+            .expect("the queued hash must be found");
+        assert_eq!(
+            found,
+            Resolved::Queued(AddResult {
+                id: "1001".into(),
+                hash: Some("aabbccddeeff00112233445566778899aabbccdd".into()),
+                name: Some("Example.Release.2026.1080p.WEB-DL.x264-GRP".into()),
+                already_existed: true,
+            })
+        );
+        assert!(
+            pick_existing(&[], &queued, "0000000000000000000000000000000000000000").is_none(),
+            "an unrelated hash must not resolve"
+        );
+    }
+
+    /// An active torrent outranks the queue: only the torrent can be driven.
+    #[test]
+    fn an_active_torrent_outranks_the_queue() {
+        let torrents = vec![TorrentInfo {
+            id: "2002".into(),
+            hash: Some("aabbccddeeff00112233445566778899aabbccdd".into()),
+            name: "Example".into(),
+            state: TorrentState::Pending,
+            progress: 0.0,
+            bytes: 0,
+            files: Vec::new(),
+            links: Vec::new(),
+            filename: None,
+        }];
+        let queued = vec![crate::debrid::QueuedDownload {
+            id: "1001".into(),
+            hash: Some("aabbccddeeff00112233445566778899aabbccdd".into()),
+            name: "Example queued".into(),
+        }];
+        let found = pick_existing(
+            &torrents,
+            &queued,
+            "aabbccddeeff00112233445566778899aabbccdd",
+        )
+        .expect("found");
+        assert!(matches!(found, Resolved::Torrent(_)), "got {found:?}");
+    }
+
     #[test]
     fn provider_name_replaces_the_placeholder_only() {
         assert_eq!(
@@ -986,6 +1308,7 @@ mod tests {
             dest_root: None,
             dest_folder: None,
             file_name: None,
+            provider_state: None,
             created_at: String::new(),
             updated_at: String::new(),
         }
